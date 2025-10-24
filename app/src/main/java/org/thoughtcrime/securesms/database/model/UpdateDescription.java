@@ -1,43 +1,56 @@
 package org.thoughtcrime.securesms.database.model;
 
+import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
-import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
-import org.thoughtcrime.securesms.util.Util;
-import org.whispersystems.signalservice.api.util.UuidUtil;
+import org.thoughtcrime.securesms.fonts.SignalSymbols.Glyph;
+import org.whispersystems.signalservice.api.push.ServiceId;
 
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Contains a list of people mentioned in an update message and a function to create the update message.
  */
 public final class UpdateDescription {
 
-  public interface StringFactory {
-    @WorkerThread
-    String create();
+  public interface SpannableFactory {
+    Spannable create();
   }
 
-  private final Collection<UUID> mentioned;
-  private final StringFactory    stringFactory;
-  private final String           staticString;
-  private final int              lightIconResource;
-  private final int              lightTint;
-  private final int              darkTint;
+  private final Collection<ServiceId> mentioned;
+  private final SpannableFactory      stringFactory;
+  private final Spannable             staticString;
+  private final Glyph                 glyph;
+  private final boolean               canExpire;
+  private final int                   lightTint;
+  private final int                   darkTint;
 
-  private UpdateDescription(@NonNull Collection<UUID> mentioned,
-                            @Nullable StringFactory stringFactory,
-                            @Nullable String staticString,
-                            @DrawableRes int iconResource,
+  private UpdateDescription(@NonNull Collection<ServiceId> mentioned,
+                            @Nullable SpannableFactory stringFactory,
+                            @Nullable Spannable staticString,
+                            @NonNull Glyph glyph,
+                            @ColorInt int lightTint,
+                            @ColorInt int darkTint) {
+    this(mentioned, stringFactory, staticString, glyph, false, lightTint, darkTint);
+  }
+
+  private UpdateDescription(@NonNull Collection<ServiceId> mentioned,
+                            @Nullable SpannableFactory stringFactory,
+                            @Nullable Spannable staticString,
+                            @NonNull Glyph glyph,
+                            boolean canExpire,
                             @ColorInt int lightTint,
                             @ColorInt int darkTint)
   {
@@ -47,7 +60,8 @@ public final class UpdateDescription {
     this.mentioned         = mentioned;
     this.stringFactory     = stringFactory;
     this.staticString      = staticString;
-    this.lightIconResource = iconResource;
+    this.glyph             = glyph;
+    this.canExpire         = canExpire;
     this.lightTint         = lightTint;
     this.darkTint          = darkTint;
   }
@@ -59,36 +73,52 @@ public final class UpdateDescription {
    * @param mentioned     UUIDs of recipients that are mentioned in the string.
    * @param stringFactory The background method for generating the string.
    */
-  public static UpdateDescription mentioning(@NonNull Collection<UUID> mentioned,
-                                             @NonNull StringFactory stringFactory,
-                                             @DrawableRes int iconResource)
+  public static UpdateDescription mentioning(@NonNull Collection<ServiceId> mentioned,
+                                             @NonNull SpannableFactory stringFactory,
+                                             Glyph glyph)
   {
-    return new UpdateDescription(UuidUtil.filterKnown(mentioned),
+    return new UpdateDescription(mentioned.stream().filter(ServiceId::isValid).collect(Collectors.toList()),
                                  stringFactory,
                                  null,
-                                 iconResource,
+                                 glyph,
                                  0,
                                  0);
   }
 
   /**
-   * Create an update description that's string value is fixed.
+   * Create an update description that's string value is fixed with a start glyph.
    */
   public static UpdateDescription staticDescription(@NonNull String staticString,
-                                                    @DrawableRes int iconResource)
+                                                    Glyph glyph)
   {
-    return new UpdateDescription(Collections.emptyList(), null, staticString, iconResource, 0, 0);
+    return new UpdateDescription(Collections.emptyList(), null, new SpannableString(staticString), glyph, 0, 0);
+  }
+
+  /**
+   * Create an update description that's string value is fixed with a start glyph and has the ability to expire when a disappearing timer is set.
+   */
+  public static UpdateDescription staticDescriptionWithExpiration(@NonNull String staticString, Glyph glyph) {
+    return new UpdateDescription(Collections.emptyList(), null, new SpannableString(staticString), glyph, true,0, 0);
+  }
+
+  /**
+   * Create an update description that's string value is fixed.
+   */
+  public static UpdateDescription staticDescription(@NonNull Spannable staticString,
+                                                    Glyph glyph)
+  {
+    return new UpdateDescription(Collections.emptyList(), null, staticString, glyph, 0, 0);
   }
 
   /**
    * Create an update description that's string value is fixed with a specific tint color.
    */
   public static UpdateDescription staticDescription(@NonNull String staticString,
-                                                    @DrawableRes int iconResource,
+                                                    Glyph glyph,
                                                     @ColorInt int lightTint,
                                                     @ColorInt int darkTint)
   {
-    return new UpdateDescription(Collections.emptyList(), null, staticString, iconResource, lightTint, darkTint);
+    return new UpdateDescription(Collections.emptyList(), null, new SpannableString(staticString), glyph, lightTint, darkTint);
   }
 
   public boolean isStringStatic() {
@@ -96,7 +126,7 @@ public final class UpdateDescription {
   }
 
   @AnyThread
-  public @NonNull String getStaticString() {
+  public @NonNull Spannable getStaticSpannable() {
     if (staticString == null) {
       throw new UnsupportedOperationException();
     }
@@ -105,24 +135,22 @@ public final class UpdateDescription {
   }
 
   @WorkerThread
-  public @NonNull String getString() {
+  public @NonNull Spannable getSpannable() {
     if (staticString != null) {
       return staticString;
     }
-
-    Util.assertNotMainThread();
 
     //noinspection ConstantConditions
     return stringFactory.create();
   }
 
   @AnyThread
-  public Collection<UUID> getMentioned() {
+  public @NonNull Collection<ServiceId> getMentioned() {
     return mentioned;
   }
 
-  public @DrawableRes int getIconResource() {
-    return lightIconResource;
+  public @Nullable Glyph getGlyph() {
+    return glyph;
   }
 
   public @ColorInt int getLightTint() {
@@ -131,6 +159,10 @@ public final class UpdateDescription {
 
   public @ColorInt int getDarkTint() {
     return darkTint;
+  }
+
+  public boolean hasExpiration() {
+    return canExpire;
   }
 
   public static UpdateDescription concatWithNewLines(@NonNull List<UpdateDescription> updateDescriptions) {
@@ -144,11 +176,11 @@ public final class UpdateDescription {
 
     if (allAreStatic(updateDescriptions)) {
       return UpdateDescription.staticDescription(concatStaticLines(updateDescriptions),
-                                                 updateDescriptions.get(0).getIconResource()
+                                                 updateDescriptions.get(0).getGlyph()
       );
     }
 
-    Set<UUID> allMentioned = new HashSet<>();
+    Set<ServiceId> allMentioned = new HashSet<>();
 
     for (UpdateDescription updateDescription : updateDescriptions) {
       allMentioned.addAll(updateDescription.getMentioned());
@@ -156,7 +188,7 @@ public final class UpdateDescription {
 
     return UpdateDescription.mentioning(allMentioned,
                                         () -> concatLines(updateDescriptions),
-                                        updateDescriptions.get(0).getIconResource());
+                                        updateDescriptions.get(0).getGlyph());
   }
 
   private static boolean allAreStatic(@NonNull Collection<UpdateDescription> updateDescriptions) {
@@ -170,26 +202,26 @@ public final class UpdateDescription {
   }
 
   @WorkerThread
-  private static String concatLines(@NonNull List<UpdateDescription> updateDescriptions) {
-    StringBuilder result = new StringBuilder();
+  private static Spannable concatLines(@NonNull List<UpdateDescription> updateDescriptions) {
+    SpannableStringBuilder result = new SpannableStringBuilder();
 
     for (int i = 0; i < updateDescriptions.size(); i++) {
       if (i > 0) result.append('\n');
-      result.append(updateDescriptions.get(i).getString());
+      result.append(updateDescriptions.get(i).getSpannable());
     }
 
-    return result.toString();
+    return result;
   }
 
   @AnyThread
-  private static String concatStaticLines(@NonNull List<UpdateDescription> updateDescriptions) {
-    StringBuilder result = new StringBuilder();
+  private static Spannable concatStaticLines(@NonNull List<UpdateDescription> updateDescriptions) {
+    SpannableStringBuilder result = new SpannableStringBuilder();
 
     for (int i = 0; i < updateDescriptions.size(); i++) {
       if (i > 0) result.append('\n');
-      result.append(updateDescriptions.get(i).getStaticString());
+      result.append(updateDescriptions.get(i).getStaticSpannable());
     }
 
-    return result.toString();
+    return result;
   }
 }

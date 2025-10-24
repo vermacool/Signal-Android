@@ -7,9 +7,11 @@ import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import org.thoughtcrime.securesms.jobmanager.Constraint;
+import org.thoughtcrime.securesms.util.NetworkUtil;
 
 public class NetworkConstraint implements Constraint {
 
@@ -37,13 +39,14 @@ public class NetworkConstraint implements Constraint {
     jobInfoBuilder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
   }
 
-  public static boolean isMet(@NonNull Context context) {
-    ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-    NetworkInfo         activeNetworkInfo   = connectivityManager.getActiveNetworkInfo();
-
-    return activeNetworkInfo != null && activeNetworkInfo.isConnected();
+  @Override
+  public String getJobSchedulerKeyPart() {
+    return "NETWORK";
   }
 
+  public static boolean isMet(@NonNull Context context) {
+    return NetworkUtil.isConnected(context);
+  }
 
   public static final class Factory implements Constraint.Factory<NetworkConstraint> {
 

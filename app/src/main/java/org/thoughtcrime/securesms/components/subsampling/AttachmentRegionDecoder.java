@@ -19,7 +19,7 @@ import java.io.InputStream;
 
 public class AttachmentRegionDecoder implements ImageRegionDecoder {
 
-  private static final String TAG = AttachmentRegionDecoder.class.getSimpleName();
+  private static final String TAG = Log.tag(AttachmentRegionDecoder.class);
 
   private SkiaImageRegionDecoder passthrough;
 
@@ -52,7 +52,7 @@ public class AttachmentRegionDecoder implements ImageRegionDecoder {
     synchronized(this) {
       BitmapFactory.Options options = new BitmapFactory.Options();
       options.inSampleSize      = sampleSize;
-      options.inPreferredConfig = Bitmap.Config.RGB_565;
+      options.inPreferredConfig = Bitmap.Config.ARGB_8888;
 
       Bitmap bitmap = bitmapRegionDecoder.decodeRegion(rect, options);
 

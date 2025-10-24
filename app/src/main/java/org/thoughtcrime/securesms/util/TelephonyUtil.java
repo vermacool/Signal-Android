@@ -1,18 +1,21 @@
 package org.thoughtcrime.securesms.util;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.telephony.TelephonyManager;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 
 import org.signal.core.util.logging.Log;
 
 import java.util.Locale;
 
 public class TelephonyUtil {
-  private static final String TAG = TelephonyUtil.class.getSimpleName();
+  private static final String TAG = Log.tag(TelephonyUtil.class);
 
   public static TelephonyManager getManager(final Context context) {
     return (TelephonyManager)context.getSystemService(Context.TELEPHONY_SERVICE);
@@ -44,6 +47,15 @@ public class TelephonyUtil {
   }
 
   public static boolean isAnyPstnLineBusy(@NonNull Context context) {
-    return getManager(context).getCallState() != TelephonyManager.CALL_STATE_IDLE;
+    try {
+      if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+        return getManager(context).getCallState() != TelephonyManager.CALL_STATE_IDLE;
+      } else {
+        return false;
+      }
+    } catch (SecurityException e) {
+      Log.w(TAG, "Failed to determine if busy!", e);
+      return false;
+    }
   }
 }

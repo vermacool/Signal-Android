@@ -19,19 +19,20 @@ import android.renderscript.ScriptIntrinsicBlur;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestBuilder;
+import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.CustomTarget;
 import com.bumptech.glide.request.transition.Transition;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.imageeditor.Bounds;
-import org.thoughtcrime.securesms.imageeditor.Renderer;
-import org.thoughtcrime.securesms.imageeditor.RendererContext;
-import org.thoughtcrime.securesms.imageeditor.model.EditorElement;
-import org.thoughtcrime.securesms.imageeditor.model.EditorModel;
-import org.thoughtcrime.securesms.mms.DecryptableStreamUriLoader;
-import org.thoughtcrime.securesms.mms.GlideApp;
-import org.thoughtcrime.securesms.mms.GlideRequest;
+import org.signal.imageeditor.core.Bounds;
+import org.signal.imageeditor.core.Renderer;
+import org.signal.imageeditor.core.RendererContext;
+import org.signal.imageeditor.core.SelectableRenderer;
+import org.signal.imageeditor.core.model.EditorElement;
+import org.signal.imageeditor.core.model.EditorModel;
+import org.thoughtcrime.securesms.mms.DecryptableUri;
 import org.thoughtcrime.securesms.util.BitmapUtil;
 
 import java.util.concurrent.ExecutionException;
@@ -41,31 +42,48 @@ import java.util.concurrent.ExecutionException;
  *
  * The image can be encrypted.
  */
-final class UriGlideRenderer implements Renderer {
+public final class UriGlideRenderer implements SelectableRenderer {
 
   private static final String TAG = Log.tag(UriGlideRenderer.class);
 
   private static final int PREVIEW_DIMENSION_LIMIT = 2048;
   private static final int MAX_BLUR_DIMENSION      = 300;
 
-  private final Uri     imageUri;
-  private final Paint   paint                 = new Paint();
-  private final Matrix  imageProjectionMatrix = new Matrix();
-  private final Matrix  temp                  = new Matrix();
-  private final Matrix  blurScaleMatrix       = new Matrix();
-  private final boolean decryptable;
-  private final int     maxWidth;
-  private final int     maxHeight;
+  public static final float WEAK_BLUR   = 3f;
+  public static final float STRONG_BLUR = 25f;
 
-  @Nullable private Bitmap         bitmap;
-  @Nullable private Bitmap         blurredBitmap;
-  @Nullable private Paint          blurPaint;
+  private final Uri                     imageUri;
+  private final Paint                   paint                 = new Paint();
+  private final Matrix                  imageProjectionMatrix = new Matrix();
+  private final Matrix                  temp                  = new Matrix();
+  private final Matrix                  blurScaleMatrix       = new Matrix();
+  private final boolean                 decryptable;
+  private final int                     maxWidth;
+  private final int                     maxHeight;
+  private final float                   blurRadius;
+  private final RequestListener<Bitmap> bitmapRequestListener;
 
-  UriGlideRenderer(@NonNull Uri imageUri, boolean decryptable, int maxWidth, int maxHeight) {
-    this.imageUri    = imageUri;
-    this.decryptable = decryptable;
-    this.maxWidth    = maxWidth;
-    this.maxHeight   = maxHeight;
+  private boolean selected;
+
+  @Nullable private Bitmap bitmap;
+  @Nullable private Bitmap blurredBitmap;
+  @Nullable private Paint  blurPaint;
+
+  public UriGlideRenderer(@NonNull Uri imageUri, boolean decryptable, int maxWidth, int maxHeight) {
+    this(imageUri, decryptable, maxWidth, maxHeight, STRONG_BLUR);
+  }
+
+  public UriGlideRenderer(@NonNull Uri imageUri, boolean decryptable, int maxWidth, int maxHeight, float blurRadius) {
+    this(imageUri, decryptable, maxWidth, maxHeight, blurRadius, null);
+  }
+
+  public UriGlideRenderer(@NonNull Uri imageUri, boolean decryptable, int maxWidth, int maxHeight, float blurRadius, @Nullable RequestListener<Bitmap> bitmapRequestListener) {
+    this.imageUri              = imageUri;
+    this.decryptable           = decryptable;
+    this.maxWidth              = maxWidth;
+    this.maxHeight             = maxHeight;
+    this.blurRadius            = blurRadius;
+    this.bitmapRequestListener = bitmapRequestListener;
     paint.setAntiAlias(true);
     paint.setFilterBitmap(true);
     paint.setDither(true);
@@ -76,13 +94,13 @@ final class UriGlideRenderer implements Renderer {
     if (getBitmap() == null) {
       if (rendererContext.isBlockingLoad()) {
         try {
-          Bitmap bitmap = getBitmapGlideRequest(rendererContext.context, false).submit().get();
+          Bitmap bitmap = getGlideRequestBuilder(rendererContext.context, false).submit().get();
           setBitmap(rendererContext, bitmap);
         } catch (ExecutionException | InterruptedException e) {
           throw new RuntimeException(e);
         }
       } else {
-        getBitmapGlideRequest(rendererContext.context, true).into(new CustomTarget<Bitmap>() {
+        getGlideRequestBuilder(rendererContext.context, true).into(new CustomTarget<Bitmap>() {
           @Override
           public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> transition) {
             setBitmap(rendererContext, resource);
@@ -148,7 +166,7 @@ final class UriGlideRenderer implements Renderer {
       blurPaint.setMaskFilter(null);
 
       if (blurredBitmap == null) {
-        blurredBitmap = blur(bitmap, rendererContext.context);
+        blurredBitmap = blur(bitmap, rendererContext.context, blurRadius);
 
         blurScaleMatrix.setRectToRect(new RectF(0, 0, blurredBitmap.getWidth(), blurredBitmap.getHeight()),
                                       new RectF(0, 0, bitmap.getWidth(), bitmap.getHeight()),
@@ -163,7 +181,7 @@ final class UriGlideRenderer implements Renderer {
     }
   }
 
-  private GlideRequest<Bitmap> getBitmapGlideRequest(@NonNull Context context, boolean preview) {
+  private RequestBuilder<Bitmap> getGlideRequestBuilder(@NonNull Context context, boolean preview) {
     int width  = this.maxWidth;
     int height = this.maxHeight;
 
@@ -172,17 +190,17 @@ final class UriGlideRenderer implements Renderer {
       height = Math.min(height, PREVIEW_DIMENSION_LIMIT);
     }
 
-    return GlideApp.with(context)
+    return Glide.with(context)
                    .asBitmap()
-                   .diskCacheStrategy(DiskCacheStrategy.NONE)
                    .override(width, height)
                    .centerInside()
-                   .load(decryptable ? new DecryptableStreamUriLoader.DecryptableUri(imageUri) : imageUri);
+                   .addListener(bitmapRequestListener)
+                   .load(decryptable ? new DecryptableUri(imageUri) : imageUri);
   }
 
   @Override
   public boolean hitTest(float x, float y) {
-    return pixelAlphaNotZero(x, y);
+    return selected ? Bounds.contains(x, y) : pixelAlphaNotZero(x, y);
   }
 
   private boolean pixelAlphaNotZero(float x, float y) {
@@ -235,7 +253,7 @@ final class UriGlideRenderer implements Renderer {
     return matrix;
   }
 
-  private static @NonNull Bitmap blur(Bitmap bitmap, Context context) {
+  private static @NonNull Bitmap blur(Bitmap bitmap, Context context, float blurRadius) {
     Point  previewSize = scaleKeepingAspectRatio(new Point(bitmap.getWidth(), bitmap.getHeight()), PREVIEW_DIMENSION_LIMIT);
     Point  blurSize    = scaleKeepingAspectRatio(new Point(previewSize.x / 2, previewSize.y / 2 ), MAX_BLUR_DIMENSION);
     Bitmap small       = BitmapUtil.createScaledBitmap(bitmap, blurSize.x, blurSize.y);
@@ -247,7 +265,7 @@ final class UriGlideRenderer implements Renderer {
     Allocation          output = Allocation.createTyped(rs, input.getType());
     ScriptIntrinsicBlur script = ScriptIntrinsicBlur.create(rs, Element.U8_4(rs));
 
-    script.setRadius(25f);
+    script.setRadius(blurRadius);
     script.setInput(input);
     script.forEach(output);
 
@@ -283,7 +301,8 @@ final class UriGlideRenderer implements Renderer {
       return new UriGlideRenderer(Uri.parse(in.readString()),
                                   in.readInt() == 1,
                                   in.readInt(),
-                                  in.readInt()
+                                  in.readInt(),
+                                  in.readFloat()
                                  );
     }
 
@@ -304,5 +323,18 @@ final class UriGlideRenderer implements Renderer {
     dest.writeInt(decryptable ? 1 : 0);
     dest.writeInt(maxWidth);
     dest.writeInt(maxHeight);
+    dest.writeFloat(blurRadius);
+  }
+
+  @Override
+  public void onSelected(boolean selected) {
+    if (this.selected != selected) {
+      this.selected = selected;
+    }
+  }
+
+  @Override
+  public void getSelectionBounds(@NonNull RectF bounds) {
+    bounds.set(Bounds.FULL_BOUNDS);
   }
 }

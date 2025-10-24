@@ -1,6 +1,5 @@
 package org.thoughtcrime.securesms.mediasend;
 
-import android.annotation.TargetApi;
 import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
@@ -14,6 +13,7 @@ import android.util.Pair;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import com.annimon.stream.Stream;
@@ -21,11 +21,15 @@ import com.annimon.stream.Stream;
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.database.AttachmentTable;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.mms.PartAuthority;
 import org.thoughtcrime.securesms.util.MediaUtil;
+import org.signal.core.util.SqlUtil;
+import org.signal.core.util.Stopwatch;
 import org.thoughtcrime.securesms.util.StorageUtil;
 import org.thoughtcrime.securesms.util.Util;
-import org.whispersystems.libsignal.util.guava.Optional;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -35,6 +39,11 @@ import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
+
+import io.reactivex.rxjava3.core.Single;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 /**
  * Handles the retrieval of media present on the user's device.
@@ -47,8 +56,8 @@ public class MediaRepository {
   /**
    * Retrieves a list of folders that contain media.
    */
-  void getFolders(@NonNull Context context, @NonNull Callback<List<MediaFolder>> callback) {
-    if (!StorageUtil.canReadFromMediaStore()) {
+  public void getFolders(@NonNull Context context, @NonNull Callback<List<MediaFolder>> callback) {
+    if (!StorageUtil.canReadAnyFromMediaStore()) {
       Log.w(TAG, "No storage permissions!", new Throwable());
       callback.onComplete(Collections.emptyList());
       return;
@@ -58,10 +67,29 @@ public class MediaRepository {
   }
 
   /**
+   * Retrieves a list of recent media items (images and videos).
+   */
+  public Single<List<Media>> getRecentMedia() {
+    return Single.<List<Media>>fromCallable(() -> {
+                   if (!StorageUtil.canReadAnyFromMediaStore()) {
+                     Log.w(TAG, "No storage permissions!", new Throwable());
+                     return Collections.emptyList();
+                   }
+
+                   return getMediaInBucket(AppDependencies.getApplication(), Media.ALL_MEDIA_BUCKET_ID);
+                 })
+                 .onErrorReturn(t -> {
+                   Log.w(TAG, "Unable to get recent media", t);
+                   return Collections.emptyList();
+                 })
+                 .subscribeOn(Schedulers.io());
+  }
+
+  /**
    * Retrieves a list of media items (images and videos) that are present int he specified bucket.
    */
   public void getMediaInBucket(@NonNull Context context, @NonNull String bucketId, @NonNull Callback<List<Media>> callback) {
-    if (!StorageUtil.canReadFromMediaStore()) {
+    if (!StorageUtil.canReadAnyFromMediaStore()) {
       Log.w(TAG, "No storage permissions!", new Throwable());
       callback.onComplete(Collections.emptyList());
       return;
@@ -74,13 +102,13 @@ public class MediaRepository {
    * Given an existing list of {@link Media}, this will ensure that the media is populate with as
    * much data as we have, like width/height.
    */
-  void getPopulatedMedia(@NonNull Context context, @NonNull List<Media> media, @NonNull Callback<List<Media>> callback) {
+  public void getPopulatedMedia(@NonNull Context context, @NonNull List<Media> media, @NonNull Callback<List<Media>> callback) {
     if (Stream.of(media).allMatch(this::isPopulated)) {
       callback.onComplete(media);
       return;
     }
 
-    if (!StorageUtil.canReadFromMediaStore()) {
+    if (!StorageUtil.canReadAnyFromMediaStore()) {
       Log.w(TAG, "No storage permissions!", new Throwable());
       callback.onComplete(media);
       return;
@@ -91,9 +119,9 @@ public class MediaRepository {
   }
 
   void getMostRecentItem(@NonNull Context context, @NonNull Callback<Optional<Media>> callback) {
-    if (!StorageUtil.canReadFromMediaStore()) {
+    if (!StorageUtil.canReadAnyFromMediaStore()) {
       Log.w(TAG, "No storage permissions!", new Throwable());
-      callback.onComplete(Optional.absent());
+      callback.onComplete(Optional.empty());
       return;
     }
 
@@ -105,7 +133,7 @@ public class MediaRepository {
                              @NonNull Map<Media, MediaTransform> modelsToTransform,
                              @NonNull Callback<LinkedHashMap<Media, Media>> callback)
   {
-    SignalExecutors.BOUNDED.execute(() -> callback.onComplete(transformMedia(context, currentMedia, modelsToTransform)));
+    SignalExecutors.BOUNDED.execute(() -> callback.onComplete(transformMediaSync(context, currentMedia, modelsToTransform)));
   }
 
   @WorkerThread
@@ -160,10 +188,11 @@ public class MediaRepository {
     Map<String, FolderData> folders            = new HashMap<>();
 
     String[] projection = new String[] { Images.Media._ID, Images.Media.BUCKET_ID, Images.Media.BUCKET_DISPLAY_NAME, Images.Media.DATE_MODIFIED };
-    String   selection  = isNotPending();
+    String   selection  = isNotPending() + " AND " + Images.Media.MIME_TYPE + " NOT LIKE ?";
+    String[] args       = SqlUtil.buildArgs("%image/svg%");
     String   sortBy     = Images.Media.BUCKET_DISPLAY_NAME + " COLLATE NOCASE ASC, " + Images.Media.DATE_MODIFIED + " DESC";
 
-    try (Cursor cursor = context.getContentResolver().query(contentUri, projection, selection, null, sortBy)) {
+    try (Cursor cursor = context.getContentResolver().query(contentUri, projection, selection, args, sortBy)) {
       while (cursor != null && cursor.moveToNext()) {
         long       rowId     = cursor.getLong(cursor.getColumnIndexOrThrow(projection[0]));
         Uri        thumbnail = ContentUris.withAppendedId(contentUri, rowId);
@@ -199,22 +228,28 @@ public class MediaRepository {
 
   @WorkerThread
   private @NonNull List<Media> getMediaInBucket(@NonNull Context context, @NonNull String bucketId) {
+    Stopwatch stopwatch = new Stopwatch("getMediaInBucket");
+
     List<Media> images = getMediaInBucket(context, bucketId, Images.Media.EXTERNAL_CONTENT_URI, true);
     List<Media> videos = getMediaInBucket(context, bucketId, Video.Media.EXTERNAL_CONTENT_URI, false);
     List<Media> media  = new ArrayList<>(images.size() + videos.size());
 
+    stopwatch.split("post fetch");
+
     media.addAll(images);
     media.addAll(videos);
     Collections.sort(media, (o1, o2) -> Long.compare(o2.getDate(), o1.getDate()));
+    stopwatch.split("post sort");
 
+    stopwatch.stop(TAG);
     return media;
   }
 
   @WorkerThread
   private @NonNull List<Media> getMediaInBucket(@NonNull Context context, @NonNull String bucketId, @NonNull Uri contentUri, boolean isImage) {
     List<Media> media         = new LinkedList<>();
-    String      selection     = Images.Media.BUCKET_ID + " = ? AND " + isNotPending();
-    String[]    selectionArgs = new String[] { bucketId };
+    String      selection     = Images.Media.BUCKET_ID + " = ? AND " + isNotPending() + " AND " + Images.Media.MIME_TYPE + " NOT LIKE ?";
+    String[]    selectionArgs = new String[] { bucketId, "%image/svg%" };
     String      sortBy        = Images.Media.DATE_MODIFIED + " DESC";
 
     String[] projection;
@@ -226,8 +261,8 @@ public class MediaRepository {
     }
 
     if (Media.ALL_MEDIA_BUCKET_ID.equals(bucketId)) {
-      selection     = isNotPending();
-      selectionArgs = null;
+      selection     = isNotPending() + " AND " + Images.Media.MIME_TYPE + " NOT LIKE ?";
+      selectionArgs = SqlUtil.buildArgs("%image/svg%");
     }
 
     try (Cursor cursor = context.getContentResolver().query(contentUri, projection, selection, selectionArgs, sortBy)) {
@@ -242,7 +277,7 @@ public class MediaRepository {
         long   size        = cursor.getLong(cursor.getColumnIndexOrThrow(Images.Media.SIZE));
         long   duration    = !isImage ? cursor.getInt(cursor.getColumnIndexOrThrow(Video.Media.DURATION)) : 0;
 
-        media.add(new Media(uri, mimetype, date, width, height, size, duration, false, Optional.of(bucketId), Optional.absent(), Optional.absent()));
+        media.add(fixMimeType(context, new Media(uri, mimetype, date, width, height, size, duration, false, false, bucketId, null, AttachmentTable.TransformProperties.forSentMediaQuality(SignalStore.settings().getSentMediaQuality().getCode()), null)));
       }
     }
 
@@ -254,26 +289,29 @@ public class MediaRepository {
   }
 
   @WorkerThread
-  private List<Media> getPopulatedMedia(@NonNull Context context, @NonNull List<Media> media) {
-    return Stream.of(media).map(m -> {
-      try {
-        if (isPopulated(m)) {
-          return m;
-        } else if (PartAuthority.isLocalUri(m.getUri())) {
-          return getLocallyPopulatedMedia(context, m);
-        } else {
-          return getContentResolverPopulatedMedia(context, m);
-        }
-      } catch (IOException e) {
-        return m;
-      }
-    }).toList();
+  public List<Media> getPopulatedMedia(@NonNull Context context, @NonNull List<Media> media) {
+    return media.stream()
+                .map(m -> {
+                  try {
+                    if (isPopulated(m)) {
+                      return m;
+                    } else if (PartAuthority.isLocalUri(m.getUri())) {
+                      return getLocallyPopulatedMedia(context, m);
+                    } else {
+                      return getContentResolverPopulatedMedia(context, m);
+                    }
+                  } catch (IOException e) {
+                    return m;
+                  }
+                })
+                .map(m -> fixMimeType(context, m))
+                .collect(Collectors.toList());
   }
 
   @WorkerThread
-  private static LinkedHashMap<Media, Media> transformMedia(@NonNull Context context,
-                                                            @NonNull List<Media> currentMedia,
-                                                            @NonNull Map<Media, MediaTransform> modelsToTransform)
+  public static LinkedHashMap<Media, Media> transformMediaSync(@NonNull Context context,
+                                                               @NonNull List<Media> currentMedia,
+                                                               @NonNull Map<Media, MediaTransform> modelsToTransform)
   {
     LinkedHashMap<Media, Media> updatedMedia = new LinkedHashMap<>(currentMedia.size());
 
@@ -291,17 +329,15 @@ public class MediaRepository {
   @WorkerThread
   private Optional<Media> getMostRecentItem(@NonNull Context context) {
     List<Media> media = getMediaInBucket(context, Media.ALL_MEDIA_BUCKET_ID, Images.Media.EXTERNAL_CONTENT_URI, true);
-    return media.size() > 0 ? Optional.of(media.get(0)) : Optional.absent();
+    return media.size() > 0 ? Optional.of(media.get(0)) : Optional.empty();
   }
 
-  @TargetApi(16)
   @SuppressWarnings("SuspiciousNameCombination")
   private String getWidthColumn(int orientation) {
     if (orientation == 0 || orientation == 180) return Images.Media.WIDTH;
     else                                        return Images.Media.HEIGHT;
   }
 
-  @TargetApi(16)
   @SuppressWarnings("SuspiciousNameCombination")
   private String getHeightColumn(int orientation) {
     if (orientation == 0 || orientation == 180) return Images.Media.HEIGHT;
@@ -318,7 +354,7 @@ public class MediaRepository {
     long size   = media.getSize();
 
     if (size <= 0) {
-      Optional<Long> optionalSize = Optional.fromNullable(PartAuthority.getAttachmentSize(context, media.getUri()));
+      Optional<Long> optionalSize = Optional.ofNullable(PartAuthority.getAttachmentSize(context, media.getUri()));
       size = optionalSize.isPresent() ? optionalSize.get() : 0;
     }
 
@@ -327,12 +363,12 @@ public class MediaRepository {
     }
 
     if (width == 0 || height == 0) {
-      Pair<Integer, Integer> dimens = MediaUtil.getDimensions(context, media.getMimeType(), media.getUri());
+      Pair<Integer, Integer> dimens = MediaUtil.getDimensions(context, media.getContentType(), media.getUri());
       width  = dimens.first;
       height = dimens.second;
     }
 
-    return new Media(media.getUri(), media.getMimeType(), media.getDate(), width, height, size, 0, media.isBorderless(), media.getBucketId(), media.getCaption(), Optional.absent());
+    return new Media(media.getUri(), media.getContentType(), media.getDate(), width, height, size, 0, media.isBorderless(), media.isVideoGif(), media.getBucketId(), media.getCaption(), null, null);
   }
 
   private Media getContentResolverPopulatedMedia(@NonNull Context context, @NonNull Media media) throws IOException {
@@ -353,12 +389,31 @@ public class MediaRepository {
     }
 
     if (width == 0 || height == 0) {
-      Pair<Integer, Integer> dimens = MediaUtil.getDimensions(context, media.getMimeType(), media.getUri());
+      Pair<Integer, Integer> dimens = MediaUtil.getDimensions(context, media.getContentType(), media.getUri());
       width  = dimens.first;
       height = dimens.second;
     }
 
-    return new Media(media.getUri(), media.getMimeType(), media.getDate(), width, height, size, 0, media.isBorderless(), media.getBucketId(), media.getCaption(), Optional.absent());
+    return new Media(media.getUri(), media.getContentType(), media.getDate(), width, height, size, 0, media.isBorderless(), media.isVideoGif(), media.getBucketId(), media.getCaption(), null, null);
+  }
+
+  @VisibleForTesting
+  public static @NonNull Media fixMimeType(@NonNull Context context, @NonNull Media media) {
+    if (MediaUtil.isOctetStream(media.getContentType())) {
+      Log.w(TAG, "Media has mimetype octet stream");
+      String newMimeType = MediaUtil.getMimeType(context, media.getUri());
+      if (newMimeType != null && !newMimeType.equals(media.getContentType())) {
+        Log.d(TAG, "Changing mime type to '" + newMimeType + "'");
+        return media.withMimeType(newMimeType);
+      } else if (media.getSize() > 0 && media.getWidth() > 0 && media.getHeight() > 0) {
+        boolean likelyVideo = media.getDuration() > 0;
+        Log.d(TAG, "Assuming content is " + (likelyVideo ? "a video" : "an image") + ", setting mimetype");
+        return media.withMimeType(likelyVideo ? MediaUtil.VIDEO_UNSPECIFIED : MediaUtil.IMAGE_JPEG);
+      } else {
+        Log.d(TAG, "Unable to fix mimetype");
+      }
+    }
+    return media;
   }
 
   private static class FolderResult {

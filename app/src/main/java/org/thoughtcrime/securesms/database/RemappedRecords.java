@@ -1,13 +1,16 @@
 package org.thoughtcrime.securesms.database;
 
-import android.content.Context;
-
 import androidx.annotation.NonNull;
 
+import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.recipients.RecipientId;
-import org.whispersystems.libsignal.util.guava.Optional;
+import org.whispersystems.signalservice.api.util.Preconditions;
 
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Merging together recipients and threads is messy business. We can easily replace *almost* all of
@@ -17,11 +20,13 @@ import java.util.Map;
  *
  * There should be very few of these, so we keep them in a fast, lazily-loaded memory cache.
  *
- * One important thing to note is that this class will often be accesses inside of database
+ * One important thing to note is that this class will often be accessed inside of database
  * transactions. As a result, it cannot attempt to acquire a database lock while holding a
  * separate lock. Instead, we use the database lock itself as a locking mechanism.
  */
 class RemappedRecords {
+
+  private static final String TAG = Log.tag(RemappedRecords.class);
 
   private static final RemappedRecords INSTANCE = new RemappedRecords();
 
@@ -34,50 +39,85 @@ class RemappedRecords {
     return INSTANCE;
   }
 
-  @NonNull Optional<RecipientId> getRecipient(@NonNull Context context, @NonNull RecipientId oldId) {
-    ensureRecipientMapIsPopulated(context);
-    return Optional.fromNullable(recipientMap.get(oldId));
+  @NonNull Optional<RecipientId> getRecipient(@NonNull RecipientId oldId) {
+    ensureRecipientMapIsPopulated();
+    return Optional.ofNullable(recipientMap.get(oldId));
   }
 
-  @NonNull Optional<Long> getThread(@NonNull Context context, long oldId) {
-    ensureThreadMapIsPopulated(context);
-    return Optional.fromNullable(threadMap.get(oldId));
+  @NonNull Optional<Long> getThread(long oldId) {
+    ensureThreadMapIsPopulated();
+    return Optional.ofNullable(threadMap.get(oldId));
+  }
+
+  void deleteThread(long oldId) {
+    ensureInTransaction();
+    ensureThreadMapIsPopulated();
+    threadMap.remove(oldId);
+    SignalDatabase.remappedRecords().deleteThreadMapping(oldId);
+  }
+
+  boolean areAnyRemapped(@NonNull Collection<RecipientId> recipientIds) {
+    ensureRecipientMapIsPopulated();
+    return recipientIds.stream().anyMatch(id -> recipientMap.containsKey(id));
+  }
+
+  @NonNull String buildRemapDescription(@NonNull Collection<RecipientId> recipientIds) {
+    StringBuilder builder = new StringBuilder();
+
+    for (RecipientId original : recipientIds) {
+      if (recipientMap.containsKey(original)) {
+        builder.append(original).append(" -> ").append(recipientMap.get(original)).append(" ");
+      }
+    }
+
+    return builder.toString();
   }
 
   /**
    * Can only be called inside of a transaction.
    */
-  void addRecipient(@NonNull Context context, @NonNull RecipientId oldId, @NonNull RecipientId newId) {
-    ensureInTransaction(context);
-    ensureRecipientMapIsPopulated(context);
+  void addRecipient(@NonNull RecipientId oldId, @NonNull RecipientId newId) {
+    Log.w(TAG, "[Recipient] Remapping " + oldId + " to " + newId);
+    Preconditions.checkArgument(!oldId.equals(newId), "Cannot remap an ID to the same thing!");
+    ensureInTransaction();
+    ensureRecipientMapIsPopulated();
     recipientMap.put(oldId, newId);
-    DatabaseFactory.getRemappedRecordsDatabase(context).addRecipientMapping(oldId, newId);
+    SignalDatabase.remappedRecords().addRecipientMapping(oldId, newId);
   }
 
   /**
    * Can only be called inside of a transaction.
    */
-  void addThread(@NonNull Context context, long oldId, long newId) {
-    ensureInTransaction(context);
-    ensureThreadMapIsPopulated(context);
+  void addThread(long oldId, long newId) {
+    Log.w(TAG, "[Thread] Remapping " + oldId + " to " + newId);
+    Preconditions.checkArgument(oldId != newId, "Cannot remap an ID to the same thing!");
+    ensureInTransaction();
+    ensureThreadMapIsPopulated();
     threadMap.put(oldId, newId);
-    DatabaseFactory.getRemappedRecordsDatabase(context).addThreadMapping(oldId, newId);
+    SignalDatabase.remappedRecords().addThreadMapping(oldId, newId);
   }
 
-  private void ensureRecipientMapIsPopulated(@NonNull Context context) {
+  /**
+   * Clears out the memory cache. The next read will pull values from disk.
+   */
+  void resetCache() {
+    recipientMap = null;
+  }
+
+  private void ensureRecipientMapIsPopulated() {
     if (recipientMap == null) {
-      recipientMap = DatabaseFactory.getRemappedRecordsDatabase(context).getAllRecipientMappings();
+      recipientMap = SignalDatabase.remappedRecords().getAllRecipientMappings();
     }
   }
 
-  private void ensureThreadMapIsPopulated(@NonNull Context context) {
+  private void ensureThreadMapIsPopulated() {
     if (threadMap == null) {
-      threadMap = DatabaseFactory.getRemappedRecordsDatabase(context).getAllThreadMappings();
+      threadMap = SignalDatabase.remappedRecords().getAllThreadMappings();
     }
   }
 
-  private void ensureInTransaction(@NonNull Context context) {
-    if (!DatabaseFactory.inTransaction(context)) {
+  private void ensureInTransaction() {
+    if (!SignalDatabase.inTransaction()) {
       throw new IllegalStateException("Must be in a transaction!");
     }
   }

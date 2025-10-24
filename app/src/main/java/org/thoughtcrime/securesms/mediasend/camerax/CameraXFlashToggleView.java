@@ -6,6 +6,7 @@ import android.os.Parcelable;
 import android.util.AttributeSet;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.appcompat.widget.AppCompatImageView;
 import androidx.camera.core.ImageCapture;
 
@@ -127,7 +128,7 @@ public final class CameraXFlashToggleView extends AppCompatImageView {
   }
 
   public interface OnFlashModeChangedListener {
-    void flashModeChanged(@ImageCapture.CaptureMode int flashMode);
+    void flashModeChanged(int flashMode);
   }
 
   private enum FlashMode {

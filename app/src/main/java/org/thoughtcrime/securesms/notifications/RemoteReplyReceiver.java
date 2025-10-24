@@ -21,24 +21,24 @@ import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.AsyncTask;
 import android.os.Bundle;
 
 import androidx.core.app.RemoteInput;
 
 import org.signal.core.util.concurrent.SignalExecutors;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.MessageDatabase.MarkedMessageInfo;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.mms.OutgoingMediaMessage;
+import org.thoughtcrime.securesms.database.MessageTable.MarkedMessageInfo;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.model.ParentStoryId;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.mms.OutgoingMessage;
+import org.thoughtcrime.securesms.mms.SlideDeck;
+import org.thoughtcrime.securesms.notifications.v2.ConversationId;
+import org.thoughtcrime.securesms.notifications.v2.DefaultMessageNotifier;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.sms.MessageSender;
-import org.thoughtcrime.securesms.sms.OutgoingEncryptedMessage;
-import org.thoughtcrime.securesms.sms.OutgoingTextMessage;
+import org.thoughtcrime.securesms.util.MessageUtil;
 
-import java.util.Collections;
-import java.util.LinkedList;
 import java.util.List;
 
 /**
@@ -46,10 +46,11 @@ import java.util.List;
  */
 public class RemoteReplyReceiver extends BroadcastReceiver {
 
-  public static final String TAG             = RemoteReplyReceiver.class.getSimpleName();
-  public static final String REPLY_ACTION    = "org.thoughtcrime.securesms.notifications.WEAR_REPLY";
-  public static final String RECIPIENT_EXTRA = "recipient_extra";
-  public static final String REPLY_METHOD    = "reply_method";
+  public static final String REPLY_ACTION         = "org.thoughtcrime.securesms.notifications.WEAR_REPLY";
+  public static final String RECIPIENT_EXTRA      = "recipient_extra";
+  public static final String REPLY_METHOD         = "reply_method";
+  public static final String EARLIEST_TIMESTAMP   = "earliest_timestamp";
+  public static final String GROUP_STORY_ID_EXTRA = "group_story_id_extra";
 
   @SuppressLint("StaticFieldLeak")
   @Override
@@ -63,6 +64,7 @@ public class RemoteReplyReceiver extends BroadcastReceiver {
     final RecipientId  recipientId  = intent.getParcelableExtra(RECIPIENT_EXTRA);
     final ReplyMethod  replyMethod  = (ReplyMethod) intent.getSerializableExtra(REPLY_METHOD);
     final CharSequence responseText = remoteInput.getCharSequence(DefaultMessageNotifier.EXTRA_REMOTE_REPLY);
+    final long         groupStoryId = intent.getLongExtra(GROUP_STORY_ID_EXTRA, Long.MIN_VALUE);
 
     if (recipientId == null) throw new AssertionError("No recipientId specified");
     if (replyMethod == null) throw new AssertionError("No reply method specified");
@@ -71,47 +73,40 @@ public class RemoteReplyReceiver extends BroadcastReceiver {
       SignalExecutors.BOUNDED.execute(() -> {
         long threadId;
 
-        Recipient recipient      = Recipient.resolved(recipientId);
-        int       subscriptionId = recipient.getDefaultSubscriptionId().or(-1);
-        long      expiresIn      = recipient.getExpireMessages() * 1000L;
+        Recipient               recipient     = Recipient.resolved(recipientId);
+        String                  body          = responseText.toString();
+        ParentStoryId           parentStoryId = groupStoryId != Long.MIN_VALUE ? ParentStoryId.deserialize(groupStoryId) : null;
+        MessageUtil.SplitResult splitMessage  = MessageUtil.getSplitMessage(context, body);
+        SlideDeck               slideDeck     = null;
+
+        if (splitMessage.getTextSlide().isPresent()) {
+          slideDeck = new SlideDeck();
+          slideDeck.addSlide(splitMessage.getTextSlide().get());
+        }
 
         switch (replyMethod) {
+          case SecureMessage:
           case GroupMessage: {
-            OutgoingMediaMessage reply = new OutgoingMediaMessage(recipient,
-                                                                  responseText.toString(),
-                                                                  new LinkedList<>(),
-                                                                  System.currentTimeMillis(),
-                                                                  subscriptionId,
-                                                                  expiresIn,
-                                                                  false,
-                                                                  0,
-                                                                  null,
-                                                                  Collections.emptyList(),
-                                                                  Collections.emptyList(),
-                                                                  Collections.emptyList(),
-                                                                  Collections.emptyList(),
-                                                                  Collections.emptyList());
-            threadId = MessageSender.send(context, reply, -1, false, null);
-            break;
-          }
-          case SecureMessage: {
-            OutgoingEncryptedMessage reply = new OutgoingEncryptedMessage(recipient, responseText.toString(), expiresIn);
-            threadId = MessageSender.send(context, reply, -1, false, null);
-            break;
-          }
-          case UnsecuredSmsMessage: {
-            OutgoingTextMessage reply = new OutgoingTextMessage(recipient, responseText.toString(), expiresIn, subscriptionId);
-            threadId = MessageSender.send(context, reply, -1, true, null);
+            OutgoingMessage reply = OutgoingMessage.quickReply(recipient,
+                                                               slideDeck,
+                                                               splitMessage.getBody(),
+                                                               parentStoryId);
+
+            threadId = MessageSender.send(context, reply, -1, MessageSender.SendType.SIGNAL, null, null);
             break;
           }
           default:
             throw new AssertionError("Unknown Reply method");
         }
 
-        List<MarkedMessageInfo> messageIds = DatabaseFactory.getThreadDatabase(context).setRead(threadId, true);
+        AppDependencies.getMessageNotifier()
+                       .addStickyThread(new ConversationId(threadId, groupStoryId != Long.MIN_VALUE ? groupStoryId : null),
+                                                intent.getLongExtra(EARLIEST_TIMESTAMP, System.currentTimeMillis()));
 
-        ApplicationDependencies.getMessageNotifier().updateNotification(context);
-        MarkReadReceiver.process(context, messageIds);
+        List<MarkedMessageInfo> messageIds = SignalDatabase.threads().setRead(threadId);
+
+        AppDependencies.getMessageNotifier().updateNotification(context);
+        MarkReadReceiver.process(messageIds);
       });
     }
   }

@@ -10,6 +10,7 @@ import org.signal.ringrtc.CallException;
 import org.signal.ringrtc.GroupCall;
 import org.thoughtcrime.securesms.events.WebRtcViewModel;
 import org.thoughtcrime.securesms.ringrtc.Camera;
+import org.thoughtcrime.securesms.ringrtc.RemotePeer;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceState;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceStateBuilder;
 import org.thoughtcrime.securesms.util.NetworkUtil;
@@ -24,17 +25,18 @@ public class GroupJoiningActionProcessor extends GroupActionProcessor {
 
   private static final String TAG = Log.tag(GroupJoiningActionProcessor.class);
 
-  private final CallSetupActionProcessorDelegate callSetupDelegate;
+  public GroupJoiningActionProcessor(@NonNull MultiPeerActionProcessorFactory actionProcessorFactory, @NonNull WebRtcInteractor webRtcInteractor) {
+    this(actionProcessorFactory, webRtcInteractor, TAG);
+  }
 
-  public GroupJoiningActionProcessor(@NonNull WebRtcInteractor webRtcInteractor) {
-    super(webRtcInteractor, TAG);
-    callSetupDelegate = new CallSetupActionProcessorDelegate(webRtcInteractor, TAG);
+  protected GroupJoiningActionProcessor(@NonNull MultiPeerActionProcessorFactory actionProcessorFactory, @NonNull WebRtcInteractor webRtcInteractor, @NonNull String tag) {
+    super(actionProcessorFactory, webRtcInteractor, tag);
   }
 
   @Override
   protected @NonNull WebRtcServiceState handleIsInCallQuery(@NonNull WebRtcServiceState currentState, @Nullable ResultReceiver resultReceiver) {
     if (resultReceiver != null) {
-      resultReceiver.send(1, null);
+      resultReceiver.send(1, ActiveCallData.fromCallState(currentState).toBundle());
     }
     return currentState;
   }
@@ -42,6 +44,8 @@ public class GroupJoiningActionProcessor extends GroupActionProcessor {
   @Override
   protected @NonNull WebRtcServiceState handleGroupLocalDeviceStateChanged(@NonNull WebRtcServiceState currentState) {
     Log.i(tag, "handleGroupLocalDeviceStateChanged():");
+
+    currentState = super.handleGroupLocalDeviceStateChanged(currentState);
 
     GroupCall                  groupCall = currentState.getCallInfoState().requireGroupCall();
     GroupCall.LocalDeviceState device    = groupCall.getLocalDeviceState();
@@ -61,8 +65,8 @@ public class GroupJoiningActionProcessor extends GroupActionProcessor {
       case CONNECTED:
         if (device.getJoinState() == GroupCall.JoinState.JOINED) {
 
-          webRtcInteractor.startAudioCommunication(true);
-          webRtcInteractor.setWantsBluetoothConnection(true);
+          webRtcInteractor.setCallInProgressNotification(TYPE_ESTABLISHED, currentState.getCallInfoState().getCallRecipient(), true);
+          webRtcInteractor.startAudioCommunication();
 
           if (currentState.getLocalDeviceState().getCameraState().isEnabled()) {
             webRtcInteractor.updatePhoneState(LockManager.PhoneState.IN_VIDEO);
@@ -70,29 +74,43 @@ public class GroupJoiningActionProcessor extends GroupActionProcessor {
             webRtcInteractor.updatePhoneState(WebRtcUtil.getInCallPhoneState(context));
           }
 
-          webRtcInteractor.setCallInProgressNotification(TYPE_ESTABLISHED, currentState.getCallInfoState().getCallRecipient());
-
           try {
             groupCall.setOutgoingVideoMuted(!currentState.getLocalDeviceState().getCameraState().isEnabled());
             groupCall.setOutgoingAudioMuted(!currentState.getLocalDeviceState().isMicrophoneEnabled());
-            groupCall.setBandwidthMode(NetworkUtil.useLowBandwidthCalling(context) ? GroupCall.BandwidthMode.LOW : GroupCall.BandwidthMode.NORMAL);
+            groupCall.setDataMode(NetworkUtil.getCallingDataMode(context, device.getNetworkRoute().getLocalAdapterType()));
           } catch (CallException e) {
             Log.e(tag, e);
             throw new RuntimeException(e);
           }
 
-          builder.changeCallInfoState()
-                 .callState(WebRtcViewModel.State.CALL_CONNECTED)
-                 .groupCallState(WebRtcViewModel.GroupCallState.CONNECTED_AND_JOINED)
-                 .callConnectedTime(System.currentTimeMillis())
-                 .commit()
-                 .actionProcessor(new GroupConnectedActionProcessor(webRtcInteractor))
-                 .build();
+          if (currentState.getCallSetupState(RemotePeer.GROUP_CALL_ID).shouldRingGroup()) {
+            try {
+              groupCall.ringAll();
+            } catch (CallException e) {
+              return groupCallFailure(currentState, "Unable to ring group", e);
+            }
+          }
+
+          currentState = builder.changeCallInfoState()
+                                .callState(WebRtcViewModel.State.CALL_CONNECTED)
+                                .groupCallState(WebRtcViewModel.GroupCallState.CONNECTED_AND_JOINED)
+                                .callConnectedTime(System.currentTimeMillis())
+                                .commit()
+                                .changeLocalDeviceState()
+                                .commit()
+                                .actionProcessor(actionProcessorFactory.createConnectedActionProcessor(webRtcInteractor))
+                                .build();
+
+          builder = currentState.getActionProcessor().handleGroupJoinedMembershipChanged(currentState).builder();
         } else if (device.getJoinState() == GroupCall.JoinState.JOINING) {
           builder.changeCallInfoState()
                  .groupCallState(WebRtcViewModel.GroupCallState.CONNECTED_AND_JOINING)
                  .commit();
-        } else {
+        } else if (device.getJoinState() == GroupCall.JoinState.PENDING) {
+          builder.changeCallInfoState()
+                 .groupCallState(WebRtcViewModel.GroupCallState.CONNECTED_AND_PENDING)
+                 .commit();
+        }else {
           builder.changeCallInfoState()
                  .groupCallState(WebRtcUtil.groupCallStateForConnection(device.getConnectionState()))
                  .commit();
@@ -119,7 +137,7 @@ public class GroupJoiningActionProcessor extends GroupActionProcessor {
                                .groupCallState(WebRtcViewModel.GroupCallState.DISCONNECTED)
                                .build();
 
-    webRtcInteractor.sendMessage(currentState);
+    webRtcInteractor.postStateUpdate(currentState);
 
     return terminateGroupCall(currentState);
   }
@@ -141,7 +159,7 @@ public class GroupJoiningActionProcessor extends GroupActionProcessor {
                                .cameraState(camera.getCameraState())
                                .build();
 
-    WebRtcUtil.enableSpeakerPhoneIfNeeded(webRtcInteractor.getWebRtcCallService(), currentState.getCallSetupState().isEnableVideoOnCreate());
+    WebRtcUtil.enableSpeakerPhoneIfNeeded(webRtcInteractor, currentState);
 
     return currentState;
   }

@@ -9,15 +9,18 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.signal.core.util.DimensionUnit;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.events.CallParticipant;
+import org.thoughtcrime.securesms.util.ViewUtil;
+import org.webrtc.RendererCommon;
 
-class WebRtcCallParticipantsRecyclerAdapter extends ListAdapter<CallParticipant, WebRtcCallParticipantsRecyclerAdapter.ViewHolder> {
+public class WebRtcCallParticipantsRecyclerAdapter extends ListAdapter<CallParticipant, WebRtcCallParticipantsRecyclerAdapter.ViewHolder> {
 
   private static final int PARTICIPANT = 0;
   private static final int EMPTY       = 1;
 
-  protected WebRtcCallParticipantsRecyclerAdapter() {
+  public WebRtcCallParticipantsRecyclerAdapter() {
     super(new DiffCallback());
   }
 
@@ -40,7 +43,7 @@ class WebRtcCallParticipantsRecyclerAdapter extends ListAdapter<CallParticipant,
     return getItem(position) == CallParticipant.EMPTY ? EMPTY : PARTICIPANT;
   }
 
-  static class ViewHolder extends RecyclerView.ViewHolder {
+  public static class ViewHolder extends RecyclerView.ViewHolder {
     ViewHolder(@NonNull View itemView) {
       super(itemView);
     }
@@ -55,12 +58,18 @@ class WebRtcCallParticipantsRecyclerAdapter extends ListAdapter<CallParticipant,
     ParticipantViewHolder(@NonNull View itemView) {
       super(itemView);
       callParticipantView = itemView.findViewById(R.id.call_participant);
+
+      View audioIndicator       = callParticipantView.findViewById(R.id.call_participant_audio_indicator);
+      int  audioIndicatorMargin = (int) DimensionUnit.DP.toPixels(8f);
+      ViewUtil.setLeftMargin(audioIndicator, audioIndicatorMargin);
+      ViewUtil.setBottomMargin(audioIndicator, audioIndicatorMargin);
     }
 
     @Override
     void bind(@NonNull CallParticipant callParticipant) {
       callParticipantView.setCallParticipant(callParticipant);
       callParticipantView.setRenderInPip(true);
+      callParticipantView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
     }
   }
 

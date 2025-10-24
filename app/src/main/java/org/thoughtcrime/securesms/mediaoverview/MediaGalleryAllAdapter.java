@@ -17,6 +17,8 @@
 package org.thoughtcrime.securesms.mediaoverview;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,23 +28,29 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.lifecycle.Observer;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.annimon.stream.Collectors;
 import com.annimon.stream.Stream;
+import com.bumptech.glide.RequestManager;
 import com.codewaves.stickyheadergrid.StickyHeaderGridAdapter;
 
+import org.signal.core.util.ByteSize;
+import org.signal.libsignal.protocol.util.Pair;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.attachments.AttachmentId;
+import org.thoughtcrime.securesms.attachments.DatabaseAttachment;
 import org.thoughtcrime.securesms.components.AudioView;
 import org.thoughtcrime.securesms.components.ThumbnailView;
 import org.thoughtcrime.securesms.components.voice.VoiceNotePlaybackState;
-import org.thoughtcrime.securesms.database.MediaDatabase;
-import org.thoughtcrime.securesms.database.MediaDatabase.MediaRecord;
+import org.thoughtcrime.securesms.database.MediaTable;
+import org.thoughtcrime.securesms.database.MediaTable.MediaRecord;
 import org.thoughtcrime.securesms.database.loaders.GroupedThreadMediaLoader.GroupedThreadMedia;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
+import org.thoughtcrime.securesms.mediapreview.MediaPreviewCache;
 import org.thoughtcrime.securesms.mms.AudioSlide;
-import org.thoughtcrime.securesms.mms.GlideRequests;
 import org.thoughtcrime.securesms.mms.Slide;
 import org.thoughtcrime.securesms.recipients.LiveRecipient;
 import org.thoughtcrime.securesms.recipients.Recipient;
@@ -50,23 +58,26 @@ import org.thoughtcrime.securesms.util.DateUtils;
 import org.thoughtcrime.securesms.util.MediaUtil;
 import org.thoughtcrime.securesms.util.Util;
 import org.thoughtcrime.securesms.util.livedata.LiveDataPair;
-import org.whispersystems.libsignal.util.Pair;
-import org.whispersystems.libsignal.util.guava.Optional;
 
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
 
+  private static final long SELECTION_ANIMATION_DURATION = TimeUnit.MILLISECONDS.toMillis(150);
+
   private final Context                        context;
   private final boolean                        showThread;
-  private final GlideRequests                  glideRequests;
+  private final RequestManager                 requestManager;
   private final ItemClickListener              itemClickListener;
-  private final Map<AttachmentId, MediaRecord> selected          = new HashMap<>();
+  private final Map<AttachmentId, MediaRecord> selected = new HashMap<>();
   private final AudioItemListener              audioItemListener;
 
   private GroupedThreadMedia media;
@@ -74,9 +85,11 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
   private boolean            detailView;
 
   private static final int AUDIO_DETAIL    = 1;
-  private static final int GALLERY         = 2;
+  public static final  int GALLERY         = 2;
   private static final int GALLERY_DETAIL  = 3;
   private static final int DOCUMENT_DETAIL = 4;
+
+  private static final int PAYLOAD_SELECTED = 1;
 
   void detach(RecyclerView.ViewHolder holder) {
     if (holder instanceof SelectableViewHolder) {
@@ -94,20 +107,20 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
   }
 
   MediaGalleryAllAdapter(@NonNull Context context,
-                         @NonNull GlideRequests glideRequests,
+                         @NonNull RequestManager requestManager,
                          GroupedThreadMedia media,
                          ItemClickListener clickListener,
                          @NonNull AudioItemListener audioItemListener,
                          boolean showFileSizes,
                          boolean showThread)
   {
-    this.context            = context;
-    this.glideRequests      = glideRequests;
-    this.media              = media;
-    this.itemClickListener  = clickListener;
-    this.audioItemListener  = audioItemListener;
-    this.showFileSizes      = showFileSizes;
-    this.showThread         = showThread;
+    this.context           = context;
+    this.requestManager    = requestManager;
+    this.media             = media;
+    this.itemClickListener = clickListener;
+    this.audioItemListener = audioItemListener;
+    this.showFileSizes     = showFileSizes;
+    this.showThread        = showThread;
   }
 
   public void setMedia(GroupedThreadMedia media) {
@@ -135,27 +148,37 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
 
   @Override
   public int getSectionItemViewType(int section, int offset) {
-    MediaDatabase.MediaRecord mediaRecord = media.get(section, offset);
-    Slide                     slide       = MediaUtil.getSlideForAttachment(context, mediaRecord.getAttachment());
+    MediaTable.MediaRecord mediaRecord = media.get(section, offset);
+    Slide                  slide       = MediaUtil.getSlideForAttachment(mediaRecord.getAttachment());
 
-    if (slide.hasAudio())                     return AUDIO_DETAIL;
+    if (slide.hasAudio()) return AUDIO_DETAIL;
     if (slide.hasImage() || slide.hasVideo()) return detailView ? GALLERY_DETAIL : GALLERY;
-    if (slide.hasDocument())                  return DOCUMENT_DETAIL;
+    if (slide.hasDocument()) return DOCUMENT_DETAIL;
 
     return 0;
   }
 
   @Override
   public void onBindHeaderViewHolder(HeaderViewHolder viewHolder, int section) {
-    ((HeaderHolder)viewHolder).textView.setText(media.getName(section));
+    ((HeaderHolder) viewHolder).textView.setText(media.getName(section));
+  }
+
+  @Override
+  public void onBindViewHolder(@NonNull ViewHolder holder, int position, @NonNull List<Object> payloads) {
+    if (holder instanceof SelectableViewHolder && payloads.contains(PAYLOAD_SELECTED)) {
+      SelectableViewHolder selectableViewHolder = (SelectableViewHolder) holder;
+      selectableViewHolder.animateSelectedView();
+    } else {
+      super.onBindViewHolder(holder, position, payloads);
+    }
   }
 
   @Override
   public void onBindItemViewHolder(ItemViewHolder viewHolder, int section, int offset) {
-    MediaDatabase.MediaRecord mediaRecord = media.get(section, offset);
-    Slide                     slide       = MediaUtil.getSlideForAttachment(context, mediaRecord.getAttachment());
+    MediaTable.MediaRecord mediaRecord = media.get(section, offset);
+    Slide                  slide       = MediaUtil.getSlideForAttachment(mediaRecord.getAttachment());
 
-    ((SelectableViewHolder)viewHolder).bind(context, mediaRecord, slide);
+    ((SelectableViewHolder) viewHolder).bind(context, mediaRecord, slide);
   }
 
   @Override
@@ -163,6 +186,14 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     super.onViewDetachedFromWindow(holder);
     if (holder instanceof SelectableViewHolder) {
       ((SelectableViewHolder) holder).onDetached();
+    }
+  }
+
+  @Override
+  public void onViewAttachedToWindow(@NonNull ViewHolder holder) {
+    super.onViewAttachedToWindow(holder);
+    if (holder instanceof SelectableViewHolder) {
+      ((SelectableViewHolder) holder).onAttached();
     }
   }
 
@@ -177,13 +208,13 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
   }
 
   public void toggleSelection(@NonNull MediaRecord mediaRecord) {
-    AttachmentId              attachmentId = mediaRecord.getAttachment().getAttachmentId();
-    MediaDatabase.MediaRecord removed      = selected.remove(attachmentId);
+    AttachmentId           attachmentId = mediaRecord.getAttachment().attachmentId;
+    MediaTable.MediaRecord removed      = selected.remove(attachmentId);
     if (removed == null) {
       selected.put(attachmentId, mediaRecord);
     }
 
-    notifyDataSetChanged();
+    notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTED);
   }
 
   public int getSelectedMediaCount() {
@@ -193,7 +224,7 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
   public long getSelectedMediaTotalFileSize() {
     //noinspection ConstantConditions attacment cannot be null if selected
     return Stream.of(selected.values())
-                 .collect(Collectors.summingLong(a -> a.getAttachment().getSize()));
+                 .collect(Collectors.summingLong(a -> a.getAttachment().size));
   }
 
   @NonNull
@@ -203,7 +234,7 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
 
   public void clearSelection() {
     selected.clear();
-    notifyDataSetChanged();
+    notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTED);
   }
 
   void selectAllMedia() {
@@ -212,10 +243,10 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
       int sectionItemCount = media.getSectionItemCount(section);
       for (int item = 0; item < sectionItemCount; item++) {
         MediaRecord mediaRecord = media.get(section, item);
-        selected.put(mediaRecord.getAttachment().getAttachmentId(), mediaRecord);
+        selected.put(mediaRecord.getAttachment().attachmentId, mediaRecord);
       }
     }
-    this.notifyDataSetChanged();
+    this.notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTED);
   }
 
   void setShowFileSizes(boolean showFileSizes) {
@@ -228,16 +259,17 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
 
   class SelectableViewHolder extends ItemViewHolder {
 
-    private final View                      selectedIndicator;
-    private       MediaDatabase.MediaRecord mediaRecord;
-    private       boolean                   bound;
+    protected final View selectedIndicator;
+
+    private MediaTable.MediaRecord mediaRecord;
+    private boolean                bound;
 
     SelectableViewHolder(@NonNull View itemView) {
       super(itemView);
       this.selectedIndicator = itemView.findViewById(R.id.selected_indicator);
     }
 
-    public void bind(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
+    public void bind(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       if (bound) {
         unbind();
       }
@@ -246,19 +278,35 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
       bound = true;
     }
 
+    void rebind() {
+      bound = true;
+    }
+
     void unbind() {
       bound = false;
     }
 
-    private void updateSelectedView() {
+    protected boolean isSelected() {
+      return selected.containsKey(mediaRecord.getAttachment().attachmentId);
+    }
+
+    protected void updateSelectedView() {
       if (selectedIndicator != null) {
-        selectedIndicator.setVisibility(selected.containsKey(mediaRecord.getAttachment().getAttachmentId()) ? View.VISIBLE : View.GONE);
+        selectedIndicator.animate().cancel();
+        selectedIndicator.setAlpha(isSelected() ? 1f : 0f);
+      }
+    }
+
+    protected void animateSelectedView() {
+      if (selectedIndicator != null) {
+        selectedIndicator.animate()
+                         .alpha(isSelected() ? 1f : 0f)
+                         .setDuration(SELECTION_ANIMATION_DURATION);
       }
     }
 
     boolean onLongClick() {
       itemClickListener.onMediaLongClicked(mediaRecord);
-      updateSelectedView();
       return true;
     }
 
@@ -267,12 +315,23 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
         unbind();
       }
     }
+
+    void onAttached() {
+      if (!bound) {
+        rebind();
+      }
+    }
   }
 
   private class GalleryViewHolder extends SelectableViewHolder {
 
+    private static final float SCALE_SELECTED = 0.83f;
+    private static final float SCALE_NORMAL   = 1f;
+
     private final ThumbnailView thumbnailView;
     private final TextView      imageFileSize;
+
+    private Slide slide;
 
     GalleryViewHolder(@NonNull View itemView) {
       super(itemView);
@@ -281,36 +340,67 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     }
 
     @Override
-    public void bind(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
+    public void bind(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       super.bind(context, mediaRecord, slide);
-
+      this.slide = slide;
       if (showFileSizes | detailView) {
-        imageFileSize.setText(Util.getPrettyFileSize(slide.getFileSize()));
+        imageFileSize.setText(new ByteSize(slide.getFileSize()).toUnitString(2));
         imageFileSize.setVisibility(View.VISIBLE);
       } else {
         imageFileSize.setVisibility(View.GONE);
       }
 
-      thumbnailView.setImageResource(glideRequests, slide, false, false);
-      thumbnailView.setOnClickListener(view -> itemClickListener.onMediaClicked(mediaRecord));
+      thumbnailView.setImageResource(requestManager, slide, false, false);
+      thumbnailView.setOnClickListener(view -> {
+        MediaPreviewCache.INSTANCE.setDrawable(thumbnailView.getImageDrawable());
+        itemClickListener.onMediaClicked(thumbnailView, mediaRecord);
+      });
       thumbnailView.setOnLongClickListener(view -> onLongClick());
     }
 
     @Override
+    protected void updateSelectedView() {
+      super.updateSelectedView();
+
+      thumbnailView.animate().cancel();
+
+      float scale = isSelected() ? SCALE_SELECTED : SCALE_NORMAL;
+      thumbnailView.setScaleX(scale);
+      thumbnailView.setScaleY(scale);
+    }
+
+    @Override
+    void rebind() {
+      thumbnailView.setImageResource(requestManager, slide, false, false);
+      super.rebind();
+    }
+
+    @Override
     void unbind() {
-      thumbnailView.clear(glideRequests);
+      thumbnailView.clear(requestManager);
       super.unbind();
+    }
+
+    @Override
+    public void animateSelectedView() {
+      super.animateSelectedView();
+
+      float scale = isSelected() ? SCALE_SELECTED : SCALE_NORMAL;
+      thumbnailView.animate()
+                   .scaleX(scale)
+                   .scaleY(scale)
+                   .setDuration(SELECTION_ANIMATION_DURATION);
     }
   }
 
   private abstract class DetailViewHolder extends SelectableViewHolder implements Observer<Pair<Recipient, Recipient>> {
 
     protected final View                               itemView;
-    private   final TextView                           line1;
-    private   final TextView                           line2;
-    private         LiveDataPair<Recipient, Recipient> liveDataPair;
-    private         Optional<String>                   fileName;
-    private         String                             fileTypeDescription;
+    private final   TextView                           line1;
+    private final   TextView                           line2;
+    private LiveDataPair<Recipient, Recipient> liveDataPair;
+    private Optional<String>                   fileName;
+    private String                             fileTypeDescription;
     private         Handler                            handler;
     private         Runnable                           selectForMarque;
 
@@ -322,18 +412,18 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     }
 
     @Override
-    public void bind(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
+    public void bind(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       super.bind(context, mediaRecord, slide);
 
       fileName            = slide.getFileName();
       fileTypeDescription = getFileTypeDescription(context, slide);
 
-      line1.setText(fileName.or(fileTypeDescription));
+      line1.setText(fileName.orElse(fileTypeDescription));
       line2.setText(getLine2(context, mediaRecord, slide));
-      itemView.setOnClickListener(view -> itemClickListener.onMediaClicked(mediaRecord));
+      itemView.setOnClickListener(view -> itemClickListener.onMediaClicked(getTransitionAnchor(), mediaRecord));
       itemView.setOnLongClickListener(view -> onLongClick());
       selectForMarque = () -> line1.setSelected(true);
-      handler = new Handler(Looper.getMainLooper());
+      handler         = new Handler(Looper.getMainLooper());
       handler.postDelayed(selectForMarque, 2500);
 
       LiveRecipient from = mediaRecord.isOutgoing() ? Recipient.self().live() : Recipient.live(mediaRecord.getRecipientId());
@@ -344,6 +434,13 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     }
 
     @Override
+    void rebind() {
+      liveDataPair.observeForever(this);
+      handler.postDelayed(selectForMarque, 2500);
+      super.rebind();
+    }
+
+    @Override
     void unbind() {
       liveDataPair.removeObserver(this);
       handler.removeCallbacks(selectForMarque);
@@ -351,14 +448,14 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
       super.unbind();
     }
 
-    private String getLine2(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
+    private String getLine2(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       return context.getString(R.string.MediaOverviewActivity_detail_line_3_part,
-                               Util.getPrettyFileSize(slide.getFileSize()),
+                               new ByteSize(slide.getFileSize()).toUnitString(2),
                                getFileTypeDescription(context, slide),
                                DateUtils.formatDateWithoutDayOfWeek(Locale.getDefault(), mediaRecord.getDate()));
     }
 
-    protected String getFileTypeDescription(@NonNull Context context, @NonNull Slide slide){
+    protected String getFileTypeDescription(@NonNull Context context, @NonNull Slide slide) {
       return context.getString(R.string.MediaOverviewActivity_file);
     }
 
@@ -367,16 +464,25 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
       line1.setText(describe(fromToPair.first(), fromToPair.second()));
     }
 
-    private String describe(@NonNull Recipient from, @NonNull Recipient thread) {
+    protected @Nullable String getMediaTitle() {
+      return fileName.orElse(null);
+    }
+
+    protected @NonNull View getTransitionAnchor() {
+      return itemView;
+    }
+
+    private @NonNull String describe(@NonNull Recipient from, @NonNull Recipient thread) {
       if (from == Recipient.UNKNOWN && thread == Recipient.UNKNOWN) {
-        return fileName.or(fileTypeDescription);
+        return fileName.orElse(fileTypeDescription);
       }
 
       String sentFromToString = getSentFromToString(from, thread);
+      String mediaTitle       = getMediaTitle();
 
-      if (fileName.isPresent()) {
+      if (mediaTitle != null) {
         return context.getString(R.string.MediaOverviewActivity_detail_line_2_part,
-                                 fileName.get(),
+                                 mediaTitle,
                                  sentFromToString);
       } else {
         return sentFromToString;
@@ -414,10 +520,26 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     }
 
     @Override
-    public void bind(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
+    public void bind(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       super.bind(context, mediaRecord, slide);
 
-      documentType.setText(slide.getFileType(context).or("").toLowerCase());
+      documentType.setText(slide.getFileType(context).orElse("").toLowerCase());
+
+      if (SignalStore.internal().getShowArchiveStateHint() && slide.asAttachment() instanceof DatabaseAttachment) {
+        DatabaseAttachment dbAttachment = (DatabaseAttachment) slide.asAttachment();
+        View mediaArchive = itemView.findViewById(R.id.thumbnail_media_archive);
+        if (mediaArchive != null) {
+          mediaArchive.setVisibility(View.VISIBLE);
+          switch (dbAttachment.archiveTransferState) {
+            case NONE -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.BLACK));
+            case COPY_PENDING -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.BLUE));
+            case UPLOAD_IN_PROGRESS -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.CYAN));
+            case FINISHED -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.GREEN));
+            case TEMPORARY_FAILURE -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.YELLOW));
+            case PERMANENT_FAILURE -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.RED));
+          }
+        }
+      }
     }
   }
 
@@ -425,27 +547,58 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
 
     private final AudioView audioView;
 
+    private boolean isVoiceNote;
+
     AudioDetailViewHolder(@NonNull View itemView) {
       super(itemView);
       this.audioView = itemView.findViewById(R.id.audio);
     }
 
     @Override
-    public void bind(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
-      super.bind(context, mediaRecord, slide);
-
+    public void bind(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       if (!slide.hasAudio()) {
         throw new AssertionError();
       }
 
-      long mmsId = Objects.requireNonNull(mediaRecord.getAttachment()).getMmsId();
+      isVoiceNote = slide.asAttachment().voiceNote;
+
+      super.bind(context, mediaRecord, slide);
+
+      long mmsId = Objects.requireNonNull(mediaRecord.getAttachment()).mmsId;
 
       audioItemListener.unregisterPlaybackStateObserver(audioView.getPlaybackStateObserver());
       audioView.setAudio((AudioSlide) slide, new AudioViewCallbacksAdapter(audioItemListener, mmsId), true, true);
       audioItemListener.registerPlaybackStateObserver(audioView.getPlaybackStateObserver());
 
-      audioView.setOnClickListener(view -> itemClickListener.onMediaClicked(mediaRecord));
-      itemView.setOnClickListener(view -> itemClickListener.onMediaClicked(mediaRecord));
+      audioView.setOnClickListener(view -> itemClickListener.onMediaClicked(audioView, mediaRecord));
+      itemView.setOnClickListener(view -> itemClickListener.onMediaClicked(audioView, mediaRecord));
+
+      if (SignalStore.internal().getShowArchiveStateHint() && slide.asAttachment() instanceof DatabaseAttachment) {
+        DatabaseAttachment dbAttachment = (DatabaseAttachment) slide.asAttachment();
+        View mediaArchive = itemView.findViewById(R.id.thumbnail_media_archive);
+        if (mediaArchive != null) {
+          mediaArchive.setVisibility(View.VISIBLE);
+          switch (dbAttachment.archiveTransferState) {
+            case NONE -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.BLACK));
+            case COPY_PENDING -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.BLUE));
+            case UPLOAD_IN_PROGRESS -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.CYAN));
+            case FINISHED -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.GREEN));
+            case TEMPORARY_FAILURE -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.YELLOW));
+            case PERMANENT_FAILURE -> mediaArchive.setBackgroundTintList(ColorStateList.valueOf(Color.RED));
+          }
+        }
+      }
+    }
+
+    @Override
+    protected @NonNull String getMediaTitle() {
+      return context.getString(R.string.ThreadRecord_voice_message);
+    }
+
+    @Override
+    void rebind() {
+      super.rebind();
+      audioItemListener.registerPlaybackStateObserver(audioView.getPlaybackStateObserver());
     }
 
     @Override
@@ -464,18 +617,26 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
 
     private final ThumbnailView thumbnailView;
 
+    private Slide slide;
+
     GalleryDetailViewHolder(@NonNull View itemView) {
       super(itemView);
       this.thumbnailView = itemView.findViewById(R.id.image);
     }
 
     @Override
-    public void bind(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord, @NonNull Slide slide) {
+    public void bind(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord, @NonNull Slide slide) {
       super.bind(context, mediaRecord, slide);
-
-      thumbnailView.setImageResource(glideRequests, slide, false, false);
-      thumbnailView.setOnClickListener(view -> itemClickListener.onMediaClicked(mediaRecord));
+      this.slide = slide;
+      thumbnailView.setImageResource(requestManager, slide, false, false);
+      thumbnailView.setOnClickListener(view -> itemClickListener.onMediaClicked(thumbnailView, mediaRecord));
       thumbnailView.setOnLongClickListener(view -> onLongClick());
+    }
+
+    @Override
+    protected @NonNull View getTransitionAnchor() {
+      MediaPreviewCache.INSTANCE.setDrawable(null);
+      return thumbnailView;
     }
 
     @Override
@@ -486,8 +647,14 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     }
 
     @Override
+    void rebind() {
+      thumbnailView.setImageResource(requestManager, slide, false, false);
+      super.rebind();
+    }
+
+    @Override
     void unbind() {
-      thumbnailView.clear(glideRequests);
+      thumbnailView.clear(requestManager);
       super.unbind();
     }
   }
@@ -523,21 +690,31 @@ final class MediaGalleryAllAdapter extends StickyHeaderGridAdapter {
     }
 
     @Override
+    public void onSpeedChanged(float speed, boolean isPlaying) {
+    }
+
+    @Override
     public void onProgressUpdated(long durationMillis, long playheadMillis) {
     }
   }
 
   interface ItemClickListener {
-    void onMediaClicked(@NonNull MediaDatabase.MediaRecord mediaRecord);
-    void onMediaLongClicked(MediaDatabase.MediaRecord mediaRecord);
+    void onMediaClicked(@NonNull View view, @NonNull MediaTable.MediaRecord mediaRecord);
+
+    void onMediaLongClicked(MediaTable.MediaRecord mediaRecord);
   }
 
   interface AudioItemListener {
     void onPlay(@NonNull Uri audioUri, double progress, long messageId);
+
     void onPause(@NonNull Uri audioUri);
+
     void onSeekTo(@NonNull Uri audioUri, double progress);
+
     void onStopAndReset(@NonNull Uri audioUri);
+
     void registerPlaybackStateObserver(@NonNull Observer<VoiceNotePlaybackState> observer);
+
     void unregisterPlaybackStateObserver(@NonNull Observer<VoiceNotePlaybackState> observer);
   }
 }

@@ -1,41 +1,25 @@
 package org.thoughtcrime.securesms.profiles.spoofing;
 
 import android.content.Context;
-import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
-import android.os.Build;
 import android.util.AttributeSet;
-import android.view.View;
-import android.view.ViewOutlineProvider;
-import android.widget.ImageView;
-import android.widget.TextView;
+import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.Px;
-import androidx.constraintlayout.widget.ConstraintLayout;
 
-import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.avatar.fallback.FallbackAvatar;
 import org.thoughtcrime.securesms.components.AvatarImageView;
-import org.thoughtcrime.securesms.contacts.avatars.FallbackContactPhoto;
-import org.thoughtcrime.securesms.contacts.avatars.FallbackPhoto20dp;
-import org.thoughtcrime.securesms.contacts.avatars.GeneratedContactPhoto;
+import org.thoughtcrime.securesms.databinding.ReviewBannerViewBinding;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.util.ViewUtil;
 
 /**
  * Banner displayed within a conversation when a review is suggested.
  */
-public class ReviewBannerView extends ConstraintLayout {
+public class ReviewBannerView extends FrameLayout {
 
-  private static final @Px int ELEVATION = ViewUtil.dpToPx(4);
-
-  private ImageView       bannerIcon;
-  private TextView        bannerMessage;
-  private View            bannerClose;
-  private AvatarImageView topLeftAvatar;
-  private AvatarImageView bottomRightAvatar;
-  private View            stroke;
+  private ReviewBannerViewBinding binding;
+  private OnHideListener          onHideListener;
 
   public ReviewBannerView(@NonNull Context context, @Nullable AttributeSet attrs) {
     super(context, attrs);
@@ -49,92 +33,67 @@ public class ReviewBannerView extends ConstraintLayout {
   protected void onFinishInflate() {
     super.onFinishInflate();
 
-    bannerIcon        = findViewById(R.id.banner_icon);
-    bannerMessage     = findViewById(R.id.banner_message);
-    bannerClose       = findViewById(R.id.banner_close);
-    topLeftAvatar     = findViewById(R.id.banner_avatar_1);
-    bottomRightAvatar = findViewById(R.id.banner_avatar_2);
-    stroke            = findViewById(R.id.banner_avatar_stroke);
+    binding = ReviewBannerViewBinding.bind(this);
 
-    FallbackPhotoProvider provider = new FallbackPhotoProvider();
+    FallbackAvatarProvider provider = new FallbackAvatarProvider();
 
-    topLeftAvatar.setFallbackPhotoProvider(provider);
-    bottomRightAvatar.setFallbackPhotoProvider(provider);
+    binding.bannerBottomRightAvatar.setFallbackAvatarProvider(provider);
+    binding.bannerTopLeftAvatar.setFallbackAvatarProvider(provider);
 
-    bannerClose.setOnClickListener(v -> setVisibility(GONE));
+    binding.bannerClose.setOnClickListener(v -> {
+      if (onHideListener != null && onHideListener.onHide()) {
+        return;
+      }
 
-    if (Build.VERSION.SDK_INT >= 21) {
-      setOutlineProvider(new ViewOutlineProvider() {
-        @Override
-        public void getOutline(View view, Outline outline) {
-          outline.setRect(-100, -100, view.getWidth() + 100, view.getHeight() + ELEVATION);
-        }
-      });
-      setElevation(ELEVATION);
-    }
+      setVisibility(GONE);
+    });
+  }
+
+  public void setOnHideListener(@Nullable OnHideListener onHideListener) {
+    this.onHideListener = onHideListener;
   }
 
   public void setBannerMessage(@Nullable CharSequence charSequence) {
-    bannerMessage.setText(charSequence);
+    binding.bannerMessage.setText(charSequence);
   }
 
   public void setBannerIcon(@Nullable Drawable icon) {
-    bannerIcon.setImageDrawable(icon);
+    binding.bannerIcon.setImageDrawable(icon);
 
-    bannerIcon.setVisibility(VISIBLE);
-    topLeftAvatar.setVisibility(GONE);
-    bottomRightAvatar.setVisibility(GONE);
-    stroke.setVisibility(GONE);
+    binding.bannerIcon.setVisibility(VISIBLE);
+    binding.bannerTopLeftAvatar.setVisibility(GONE);
+    binding.bannerBottomRightAvatar.setVisibility(GONE);
+    binding.bannerAvatarStroke.setVisibility(GONE);
   }
 
-  public void setBannerRecipient(@NonNull Recipient recipient) {
-    topLeftAvatar.setAvatar(recipient);
-    bottomRightAvatar.setAvatar(recipient);
+  public void setBannerRecipients(@NonNull Recipient target, @NonNull Recipient dupe) {
+    binding.bannerTopLeftAvatar.setAvatarUsingProfile(target);
+    binding.bannerBottomRightAvatar.setAvatarUsingProfile(dupe);
 
-    bannerIcon.setVisibility(GONE);
-    topLeftAvatar.setVisibility(VISIBLE);
-    bottomRightAvatar.setVisibility(VISIBLE);
-    stroke.setVisibility(VISIBLE);
+    binding.bannerIcon.setVisibility(GONE);
+    binding.bannerTopLeftAvatar.setVisibility(VISIBLE);
+    binding.bannerBottomRightAvatar.setVisibility(VISIBLE);
+    binding.bannerAvatarStroke.setVisibility(VISIBLE);
   }
 
-  private static final class FallbackPhotoProvider extends Recipient.FallbackPhotoProvider {
-    @Override
-    public @NonNull
-    FallbackContactPhoto getPhotoForGroup() {
-      throw new UnsupportedOperationException("This provider does not support groups");
-    }
+  @Override
+  public void setOnClickListener(@Nullable OnClickListener l) {
+    super.setOnClickListener(l);
+    binding.bannerTapToReview.setOnClickListener(l);
+  }
 
+  private static final class FallbackAvatarProvider implements AvatarImageView.FallbackAvatarProvider {
     @Override
-    public @NonNull FallbackContactPhoto getPhotoForResolvingRecipient() {
-      throw new UnsupportedOperationException("This provider does not support resolving recipients");
-    }
+    public @NonNull FallbackAvatar getFallbackAvatar(@NonNull Recipient recipient) {
+      if (recipient.isIndividual() && !recipient.isSelf()) {
+        return new FallbackAvatar.Resource.Person(recipient.getAvatarColor());
+      }
 
-    @Override
-    public @NonNull FallbackContactPhoto getPhotoForLocalNumber() {
-      throw new UnsupportedOperationException("This provider does not support local number");
-    }
-
-    @NonNull
-    @Override
-    public FallbackContactPhoto getPhotoForRecipientWithName(String name) {
-      return new FixedSizeGeneratedContactPhoto(name, R.drawable.ic_profile_outline_20);
-    }
-
-    @NonNull
-    @Override
-    public FallbackContactPhoto getPhotoForRecipientWithoutName() {
-      return new FallbackPhoto20dp(R.drawable.ic_profile_outline_20);
+      return recipient.getFallbackAvatar();
     }
   }
 
-  private static final class FixedSizeGeneratedContactPhoto extends GeneratedContactPhoto {
-    public FixedSizeGeneratedContactPhoto(@NonNull String name, int fallbackResId) {
-      super(name, fallbackResId);
-    }
-
-    @Override
-    protected Drawable newFallbackDrawable(@NonNull Context context, int color, boolean inverted) {
-      return new FallbackPhoto20dp(getFallbackResId()).asDrawable(context, color, inverted);
-    }
+  public interface OnHideListener {
+    boolean onHide();
   }
 }

@@ -16,174 +16,239 @@
  */
 package org.thoughtcrime.securesms.conversationlist;
 
-import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.Activity;
-import android.app.ProgressDialog;
 import android.content.Context;
-import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.content.res.Resources;
-import android.content.res.TypedArray;
 import android.graphics.Canvas;
-import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.AsyncTask;
-import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.LayoutInflater;
-import android.view.Menu;
-import android.view.MenuInflater;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.ImageView;
-import android.widget.TextView;
-import android.widget.Toast;
+import android.widget.FrameLayout;
 
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.ColorInt;
 import androidx.annotation.DrawableRes;
-import androidx.annotation.IdRes;
-import androidx.annotation.MenuRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.PluralsRes;
 import androidx.annotation.WorkerThread;
-import androidx.appcompat.app.AlertDialog;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.view.ActionMode;
-import androidx.appcompat.widget.Toolbar;
-import androidx.appcompat.widget.TooltipCompat;
-import androidx.core.content.res.ResourcesCompat;
-import androidx.fragment.app.DialogFragment;
-import androidx.lifecycle.DefaultLifecycleObserver;
-import androidx.lifecycle.LifecycleObserver;
-import androidx.lifecycle.LifecycleOwner;
-import androidx.lifecycle.ProcessLifecycleOwner;
-import androidx.lifecycle.ViewModelProviders;
+import androidx.appcompat.content.res.AppCompatResources;
+import androidx.compose.material3.SnackbarDuration;
+import androidx.compose.ui.platform.ComposeView;
+import androidx.coordinatorlayout.widget.CoordinatorLayout;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
+import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.DefaultItemAnimator;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.airbnb.lottie.SimpleColorFilter;
 import com.annimon.stream.Stream;
-import com.google.android.material.snackbar.Snackbar;
+import com.bumptech.glide.Glide;
+import com.google.android.material.animation.ArgbEvaluatorCompat;
+import com.google.android.material.appbar.AppBarLayout;
+import com.google.android.material.appbar.CollapsingToolbarLayout;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
+import org.signal.core.util.DimensionUnit;
+import org.signal.core.util.Stopwatch;
+import org.signal.core.util.concurrent.LifecycleDisposable;
 import org.signal.core.util.concurrent.SignalExecutors;
+import org.signal.core.util.concurrent.SimpleTask;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.MainFragment;
 import org.thoughtcrime.securesms.MainNavigator;
-import org.thoughtcrime.securesms.NewConversationActivity;
+import org.thoughtcrime.securesms.MuteDialog;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.backup.RestoreState;
+import org.thoughtcrime.securesms.backup.v2.ArchiveRestoreProgress;
+import org.thoughtcrime.securesms.backup.v2.ArchiveRestoreProgressState;
+import org.thoughtcrime.securesms.backup.v2.ui.BackupAlert;
+import org.thoughtcrime.securesms.backup.v2.ui.BackupAlertBottomSheet;
+import org.thoughtcrime.securesms.backup.v2.ui.BackupAlertDelegate;
+import org.thoughtcrime.securesms.badges.models.Badge;
+import org.thoughtcrime.securesms.badges.self.expired.ExpiredOneTimeBadgeBottomSheetDialogFragment;
+import org.thoughtcrime.securesms.badges.self.expired.MonthlyDonationCanceledBottomSheetDialogFragment;
+import org.thoughtcrime.securesms.banner.Banner;
+import org.thoughtcrime.securesms.banner.BannerManager;
+import org.thoughtcrime.securesms.banner.banners.CdsPermanentErrorBanner;
+import org.thoughtcrime.securesms.banner.banners.CdsTemporaryErrorBanner;
+import org.thoughtcrime.securesms.banner.banners.DeprecatedBuildBanner;
+import org.thoughtcrime.securesms.banner.banners.DozeBanner;
+import org.thoughtcrime.securesms.banner.banners.MediaRestoreProgressBanner;
+import org.thoughtcrime.securesms.banner.banners.OutdatedBuildBanner;
+import org.thoughtcrime.securesms.banner.banners.ServiceOutageBanner;
+import org.thoughtcrime.securesms.banner.banners.UnauthorizedBanner;
+import org.thoughtcrime.securesms.banner.banners.UsernameOutOfSyncBanner;
 import org.thoughtcrime.securesms.components.RatingManager;
-import org.thoughtcrime.securesms.components.SearchToolbar;
-import org.thoughtcrime.securesms.components.recyclerview.DeleteItemAnimator;
-import org.thoughtcrime.securesms.components.registration.PulsingFloatingActionButton;
-import org.thoughtcrime.securesms.components.reminder.DozeReminder;
-import org.thoughtcrime.securesms.components.reminder.ExpiredBuildReminder;
-import org.thoughtcrime.securesms.components.reminder.OutdatedBuildReminder;
-import org.thoughtcrime.securesms.components.reminder.PushRegistrationReminder;
-import org.thoughtcrime.securesms.components.reminder.Reminder;
-import org.thoughtcrime.securesms.components.reminder.ReminderView;
-import org.thoughtcrime.securesms.components.reminder.ServiceOutageReminder;
-import org.thoughtcrime.securesms.components.reminder.UnauthorizedReminder;
-import org.thoughtcrime.securesms.conversation.ConversationFragment;
+import org.thoughtcrime.securesms.components.SignalProgressDialog;
+import org.thoughtcrime.securesms.components.compose.DeleteSyncEducationDialog;
+import org.thoughtcrime.securesms.components.menu.ActionItem;
+import org.thoughtcrime.securesms.components.menu.SignalBottomActionBar;
+import org.thoughtcrime.securesms.components.menu.SignalContextMenu;
+import org.thoughtcrime.securesms.components.settings.app.AppSettingsActivity;
+import org.thoughtcrime.securesms.components.settings.app.chats.folders.ChatFolderRecord;
+import org.thoughtcrime.securesms.components.settings.app.subscription.completed.InAppPaymentsBottomSheetDelegate;
+import org.thoughtcrime.securesms.components.settings.app.subscription.errors.UnexpectedSubscriptionCancellation;
+import org.thoughtcrime.securesms.components.spoiler.SpoilerAnnotation;
+import org.thoughtcrime.securesms.components.voice.VoiceNoteMediaControllerOwner;
+import org.thoughtcrime.securesms.components.voice.VoiceNotePlayerView;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchAdapter;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchConfiguration;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchData;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchKey;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchMediator;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchState;
+import org.thoughtcrime.securesms.conversation.ConversationUpdateTick;
+import org.thoughtcrime.securesms.conversationlist.chatfilter.ConversationFilterRequest;
+import org.thoughtcrime.securesms.conversationlist.chatfilter.ConversationFilterSource;
+import org.thoughtcrime.securesms.conversationlist.chatfilter.ConversationListFilterPullView;
+import org.thoughtcrime.securesms.conversationlist.chatfilter.FilterLerp;
 import org.thoughtcrime.securesms.conversationlist.model.Conversation;
-import org.thoughtcrime.securesms.conversationlist.model.MessageResult;
-import org.thoughtcrime.securesms.conversationlist.model.SearchResult;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.MessageDatabase.MarkedMessageInfo;
-import org.thoughtcrime.securesms.database.ThreadDatabase;
+import org.thoughtcrime.securesms.conversationlist.model.ConversationFilter;
+import org.thoughtcrime.securesms.database.MessageTable.MarkedMessageInfo;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.ThreadTable;
 import org.thoughtcrime.securesms.database.model.ThreadRecord;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.events.ReminderUpdateEvent;
-import org.thoughtcrime.securesms.insights.InsightsLauncher;
-import org.thoughtcrime.securesms.jobs.ServiceOutageDetectionJob;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.groups.SelectionLimits;
+import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob;
+import org.thoughtcrime.securesms.keyvalue.AccountValues;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
-import org.thoughtcrime.securesms.lock.v2.CreateKbsPinActivity;
-import org.thoughtcrime.securesms.mediasend.MediaSendActivity;
-import org.thoughtcrime.securesms.megaphone.Megaphone;
-import org.thoughtcrime.securesms.megaphone.MegaphoneActionController;
-import org.thoughtcrime.securesms.megaphone.MegaphoneViewBuilder;
+import org.thoughtcrime.securesms.main.MainNavigationListLocation;
+import org.thoughtcrime.securesms.main.MainNavigationViewModel;
+import org.thoughtcrime.securesms.main.MainToolbarMode;
+import org.thoughtcrime.securesms.main.MainToolbarViewModel;
+import org.thoughtcrime.securesms.main.Material3OnScrollHelperBinder;
+import org.thoughtcrime.securesms.main.SnackbarState;
 import org.thoughtcrime.securesms.megaphone.Megaphones;
-import org.thoughtcrime.securesms.mms.GlideApp;
 import org.thoughtcrime.securesms.notifications.MarkReadReceiver;
-import org.thoughtcrime.securesms.permissions.Permissions;
+import org.thoughtcrime.securesms.profiles.manage.UsernameEditFragment;
+import org.thoughtcrime.securesms.ratelimit.RecaptchaProofBottomSheetFragment;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.service.KeyCachingService;
+import org.thoughtcrime.securesms.recipients.RecipientId;
+import org.thoughtcrime.securesms.search.MessageResult;
 import org.thoughtcrime.securesms.sms.MessageSender;
-import org.thoughtcrime.securesms.storage.StorageSyncHelper;
+import org.thoughtcrime.securesms.util.AppForegroundObserver;
 import org.thoughtcrime.securesms.util.AppStartup;
-import org.thoughtcrime.securesms.util.AvatarUtil;
-import org.thoughtcrime.securesms.util.PlayStoreUtil;
+import org.thoughtcrime.securesms.util.BottomSheetUtil;
+import org.thoughtcrime.securesms.util.CachedInflater;
+import org.thoughtcrime.securesms.util.ConversationUtil;
 import org.thoughtcrime.securesms.util.ServiceUtil;
+import org.thoughtcrime.securesms.util.SignalLocalMetrics;
+import org.thoughtcrime.securesms.util.SignalProxyUtil;
 import org.thoughtcrime.securesms.util.SnapToTopDataObserver;
-import org.thoughtcrime.securesms.util.StickyHeaderDecoration;
-import org.thoughtcrime.securesms.util.Stopwatch;
-import org.thoughtcrime.securesms.util.TextSecurePreferences;
 import org.thoughtcrime.securesms.util.ViewUtil;
-import org.thoughtcrime.securesms.util.WindowUtil;
-import org.thoughtcrime.securesms.util.concurrent.SimpleTask;
-import org.thoughtcrime.securesms.util.task.SnackbarAsyncTask;
+import org.thoughtcrime.securesms.util.adapter.mapping.PagingMappingAdapter;
+import org.thoughtcrime.securesms.util.views.SimpleProgressDialog;
 import org.thoughtcrime.securesms.util.views.Stub;
-import org.whispersystems.libsignal.util.guava.Optional;
+import org.thoughtcrime.securesms.wallpaper.ChatWallpaper;
+import org.thoughtcrime.securesms.window.WindowSizeClass;
+import org.whispersystems.signalservice.api.websocket.WebSocketConnectionState;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
-import static android.app.Activity.RESULT_OK;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.core.Completable;
+import io.reactivex.rxjava3.core.Single;
+import io.reactivex.rxjava3.schedulers.Schedulers;
+import kotlin.Unit;
 
 
-public class ConversationListFragment extends MainFragment implements ActionMode.Callback,
-                                                                      ConversationListAdapter.OnConversationClickListener,
-                                                                      ConversationListSearchAdapter.EventListener,
-                                                                      MainNavigator.BackHandler,
-                                                                      MegaphoneActionController
+public class ConversationListFragment extends MainFragment implements ConversationListAdapter.OnConversationClickListener,
+                                                                      ClearFilterViewHolder.OnClearFilterClickListener,
+                                                                      ChatFolderAdapter.Callbacks,
+                                                                      ConversationListAdapter.EmptyFolderViewHolder.OnFolderSettingsClickListener
 {
   public static final short MESSAGE_REQUESTS_REQUEST_CODE_CREATE_NAME = 32562;
   public static final short SMS_ROLE_REQUEST_CODE                     = 32563;
 
+  private static final int LIST_SMOOTH_SCROLL_TO_TOP_THRESHOLD = 25;
+
   private static final String TAG = Log.tag(ConversationListFragment.class);
 
-  private static final int MAXIMUM_PINNED_CONVERSATIONS = 4;
+  private static final int MAXIMUM_PINNED_CONVERSATIONS     = 4;
+  private static final int MAX_CHATS_ABOVE_FOLD             = 7;
+  private static final int MAX_CONTACTS_ABOVE_FOLD          = 5;
+  private static final int MAX_GROUP_MEMBERSHIPS_ABOVE_FOLD = 5;
+  private View                                   coordinator;
+  private RecyclerView                           chatFolderList;
+  private RecyclerView                           list;
+  private Stub<ComposeView>                      bannerView;
+  private ConversationListFilterPullView         pullView;
+  private AppBarLayout                           pullViewAppBarLayout;
+  private ConversationListViewModel              viewModel;
+  private RecyclerView.Adapter                   activeAdapter;
+  private ConversationListAdapter                defaultAdapter;
+  private PagingMappingAdapter<ContactSearchKey> searchAdapter;
+  private SnapToTopDataObserver                  snapToTopDataObserver;
+  private Drawable                               archiveDrawable;
+  private AppForegroundObserver.Listener         appForegroundObserver;
+  private VoiceNoteMediaControllerOwner          mediaControllerOwner;
+  private Stub<FrameLayout>                      voiceNotePlayerViewStub;
+  private VoiceNotePlayerView                    voiceNotePlayerView;
+  private SignalBottomActionBar                  bottomActionBar;
+  private SignalContextMenu                      activeContextMenu;
+  private LifecycleDisposable                    lifecycleDisposable;
+  private ChatFolderAdapter                      chatFolderAdapter;
+  private RecyclerView.SmoothScroller            smoothScroller;
 
-  private ActionMode                        actionMode;
-  private RecyclerView                      list;
-  private Stub<ReminderView>                reminderView;
-  private Stub<ViewGroup>                   emptyState;
-  private TextView                          searchEmptyState;
-  private PulsingFloatingActionButton       fab;
-  private PulsingFloatingActionButton       cameraFab;
-  private Stub<SearchToolbar>               searchToolbar;
-  private ImageView                         searchAction;
-  private View                              toolbarShadow;
-  private ConversationListViewModel         viewModel;
-  private RecyclerView.Adapter              activeAdapter;
-  private ConversationListAdapter           defaultAdapter;
-  private ConversationListSearchAdapter     searchAdapter;
-  private StickyHeaderDecoration            searchAdapterDecoration;
-  private Stub<ViewGroup>                   megaphoneContainer;
-  private SnapToTopDataObserver             snapToTopDataObserver;
-  private Drawable                          archiveDrawable;
-  private LifecycleObserver                 visibilityLifecycleObserver;
+  protected ConversationListArchiveItemDecoration archiveDecoration;
+  protected ConversationListItemAnimator          itemAnimator;
+  private   Stopwatch                             startupStopwatch;
+  private   ContactSearchMediator                 contactSearchMediator;
+  private   MainToolbarViewModel                  mainToolbarViewModel;
+  private   ChatListBackHandler                   chatListBackHandler;
 
-  private Stopwatch startupStopwatch;
+  private BannerManager bannerManager;
+
+  protected MainNavigationViewModel mainNavigationViewModel;
 
   public static ConversationListFragment newInstance() {
     return new ConversationListFragment();
   }
 
   @Override
+  public void onAttach(@NonNull Context context) {
+    super.onAttach(context);
+
+    if (context instanceof VoiceNoteMediaControllerOwner) {
+      mediaControllerOwner = (VoiceNoteMediaControllerOwner) context;
+    } else {
+      throw new ClassCastException("Expected context to be a Listener");
+    }
+  }
+
+  @Override
   public void onCreate(Bundle icicle) {
     super.onCreate(icicle);
-    setHasOptionsMenu(true);
-    startupStopwatch = new Stopwatch("startup");
+    startupStopwatch        = new Stopwatch("startup");
+    mainToolbarViewModel    = new ViewModelProvider(requireActivity()).get(MainToolbarViewModel.class);
+    mainNavigationViewModel = new ViewModelProvider(requireActivity()).get(MainNavigationViewModel.class);
   }
 
   @Override
@@ -193,157 +258,362 @@ public class ConversationListFragment extends MainFragment implements ActionMode
 
   @Override
   public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
-    list               = view.findViewById(R.id.list);
-    fab                = view.findViewById(R.id.fab);
-    cameraFab          = view.findViewById(R.id.camera_fab);
-    searchEmptyState   = view.findViewById(R.id.search_no_results);
-    searchAction       = view.findViewById(R.id.search_action);
-    toolbarShadow      = view.findViewById(R.id.conversation_list_toolbar_shadow);
-    reminderView       = new Stub<>(view.findViewById(R.id.reminder));
-    emptyState         = new Stub<>(view.findViewById(R.id.empty_state));
-    searchToolbar      = new Stub<>(view.findViewById(R.id.search_toolbar));
-    megaphoneContainer = new Stub<>(view.findViewById(R.id.megaphone_container));
+    getViewLifecycleOwner().getLifecycle().addObserver(new InAppPaymentsBottomSheetDelegate(getParentFragmentManager(), getViewLifecycleOwner()));
+    BackupAlertDelegate.delegate(getParentFragmentManager(), getViewLifecycleOwner().getLifecycle());
 
-    Toolbar toolbar = getToolbar(view);
-    toolbar.setVisibility(View.VISIBLE);
-    ((AppCompatActivity) requireActivity()).setSupportActionBar(toolbar);
+    lifecycleDisposable = new LifecycleDisposable();
+    lifecycleDisposable.bindTo(getViewLifecycleOwner());
 
-    fab.show();
-    cameraFab.show();
+    chatFolderList          = view.findViewById(R.id.chat_folder_list);
+    list                    = view.findViewById(R.id.list);
+    bottomActionBar         = view.findViewById(R.id.conversation_list_bottom_action_bar);
+    bannerView              = new Stub<>(view.findViewById(R.id.banner_compose_view));
+    voiceNotePlayerViewStub = new Stub<>(view.findViewById(R.id.voice_note_player));
+    pullView                = view.findViewById(R.id.pull_view);
+    pullViewAppBarLayout    = view.findViewById(R.id.recycler_coordinator_app_bar);
+
+    contactSearchMediator = new ContactSearchMediator(this,
+                                                      Collections.emptySet(),
+                                                      SelectionLimits.NO_LIMITS,
+                                                      new ContactSearchAdapter.DisplayOptions(
+                                                          false,
+                                                          ContactSearchAdapter.DisplaySecondaryInformation.NEVER,
+                                                          false,
+                                                          false
+                                                      ),
+                                                      this::mapSearchStateToConfiguration,
+                                                      new ContactSearchMediator.SimpleCallbacks(),
+                                                      false,
+                                                      (context,
+                                                       fixedContacts,
+                                                       displayOptions,
+                                                       callbacks,
+                                                       longClickCallbacks,
+                                                       storyContextMenuCallbacks,
+                                                       callButtonClickCallbacks
+                                                      ) -> {
+                                                        //noinspection CodeBlock2Expr
+                                                        return new ConversationListSearchAdapter(
+                                                            context,
+                                                            fixedContacts,
+                                                            displayOptions,
+                                                            new ContactSearchClickCallbacks(callbacks),
+                                                            longClickCallbacks,
+                                                            storyContextMenuCallbacks,
+                                                            callButtonClickCallbacks,
+                                                            getViewLifecycleOwner(),
+                                                            Glide.with(this)
+                                                        );
+                                                      },
+                                                      new ConversationListSearchAdapter.ChatFilterRepository()
+    );
+
+    searchAdapter = contactSearchMediator.getAdapter();
+
+    if (WindowSizeClass.Companion.getWindowSizeClass(getResources()).isCompact()) {
+      ViewUtil.setBottomMargin(bottomActionBar, ViewUtil.getNavigationBarHeight(bottomActionBar));
+    }
+
+    CollapsingToolbarLayout collapsingToolbarLayout = view.findViewById(R.id.collapsing_toolbar);
+    int                     openHeight              = (int) DimensionUnit.DP.toPixels(FilterLerp.FILTER_OPEN_HEIGHT);
+
+    pullView.setOnFilterStateChanged((state, source) -> {
+      switch (state) {
+        case CLOSING:
+          viewModel.setFiltered(false, source);
+          mainToolbarViewModel.setChatFilter(ConversationFilter.OFF);
+          break;
+        case OPENING:
+          ViewUtil.setMinimumHeight(collapsingToolbarLayout, openHeight);
+          viewModel.setFiltered(true, source);
+          mainToolbarViewModel.setChatFilter(ConversationFilter.UNREAD);
+          break;
+        case OPEN_APEX:
+          if (source == ConversationFilterSource.DRAG) {
+            SignalStore.uiHints().incrementNeverDisplayPullToFilterTip();
+          }
+          break;
+        case CLOSE_APEX:
+          ViewUtil.setMinimumHeight(collapsingToolbarLayout, 0);
+          break;
+      }
+    });
+
+    pullView.setOnCloseClicked(this::onClearFilterClick);
+
+    ConversationFilterBehavior conversationFilterBehavior = Objects.requireNonNull((ConversationFilterBehavior) ((CoordinatorLayout.LayoutParams) pullViewAppBarLayout.getLayoutParams()).getBehavior());
+    conversationFilterBehavior.setCallback(new ConversationFilterBehavior.Callback() {
+      @Override
+      public void onStopNestedScroll() {
+        pullView.onUserDragFinished();
+      }
+
+      @Override
+      public boolean canStartNestedScroll() {
+        return !isSearchOpen() || pullView.isCloseable();
+      }
+    });
+
+    pullViewAppBarLayout.addOnOffsetChangedListener((layout, verticalOffset) -> {
+      float progress = 1 - ((float) verticalOffset) / (-layout.getHeight());
+      pullView.onUserDrag(progress);
+    });
+
+    archiveDecoration = new ConversationListArchiveItemDecoration(new ColorDrawable(getResources().getColor(R.color.conversation_list_archive_background_end)));
+    itemAnimator      = new ConversationListItemAnimator();
+
+    chatFolderAdapter = new ChatFolderAdapter(this);
+    DefaultItemAnimator chatFolderItemAnimator = getChatFolderItemAnimator();
+
+    chatFolderList.setLayoutManager(new LinearLayoutManager(requireActivity(), LinearLayoutManager.HORIZONTAL, false));
+    chatFolderList.setAdapter(chatFolderAdapter);
+    chatFolderList.setItemAnimator(chatFolderItemAnimator);
 
     list.setLayoutManager(new LinearLayoutManager(requireActivity()));
-    list.setItemAnimator(new DeleteItemAnimator());
-    list.addOnScrollListener(new ScrollListener());
+    list.setItemAnimator(itemAnimator);
+    list.addItemDecoration(archiveDecoration);
+    CachedInflater.from(list.getContext()).cacheUntilLimit(R.layout.conversation_list_item_view, list, 10);
 
     snapToTopDataObserver = new SnapToTopDataObserver(list);
 
-    new ItemTouchHelper(new ArchiveListenerCallback()).attachToRecyclerView(list);
-
-    fab.setOnClickListener(v -> startActivity(new Intent(getActivity(), NewConversationActivity.class)));
-    cameraFab.setOnClickListener(v -> {
-      Permissions.with(requireActivity())
-                 .request(Manifest.permission.CAMERA)
-                 .ifNecessary()
-                 .withRationaleDialog(getString(R.string.ConversationActivity_to_capture_photos_and_video_allow_signal_access_to_the_camera), R.drawable.ic_camera_24)
-                 .withPermanentDenialDialog(getString(R.string.ConversationActivity_signal_needs_the_camera_permission_to_take_photos_or_video))
-                 .onAllGranted(() -> startActivity(MediaSendActivity.buildCameraFirstIntent(requireActivity())))
-                 .onAnyDenied(() -> Toast.makeText(requireContext(), R.string.ConversationActivity_signal_needs_camera_permissions_to_take_photos_or_video, Toast.LENGTH_LONG).show())
-                 .execute();
-    });
+    new ItemTouchHelper(new ArchiveListenerCallback(getResources().getColor(R.color.conversation_list_archive_background_start),
+                                                    getResources().getColor(R.color.conversation_list_archive_background_end))).attachToRecyclerView(list);
 
     initializeViewModel();
     initializeListAdapters();
     initializeTypingObserver();
-    initializeSearchListener();
+    initializeVoiceNotePlayer();
+    initializeBanners();
+    maybeScheduleRefreshProfileJob();
+    ConversationListFragmentExtensionsKt.listenToEventBusWhileResumed(this, mainNavigationViewModel .getDetailLocation());
+
+    String query = contactSearchMediator.getFilter();
+    if (query != null) {
+      onSearchQueryUpdated(query);
+    }
 
     RatingManager.showRatingDialogIfNecessary(requireContext());
 
-    TooltipCompat.setTooltipText(searchAction, getText(R.string.SearchToolbar_search_for_conversations_contacts_and_messages));
+    chatListBackHandler = new ChatListBackHandler(false);
+    requireActivity().getOnBackPressedDispatcher().addCallback(getViewLifecycleOwner(), chatListBackHandler);
+
+    lifecycleDisposable.bindTo(getViewLifecycleOwner());
+    lifecycleDisposable.add(mainNavigationViewModel.getTabClickEventsObservable().filter(tab -> tab == MainNavigationListLocation.CHATS)
+                                                   .subscribe(unused -> {
+                                                     Log.d(TAG, "Scroll to top please");
+                                                     LinearLayoutManager layoutManager            = (LinearLayoutManager) list.getLayoutManager();
+                                                     int                 firstVisibleItemPosition = layoutManager.findFirstVisibleItemPosition();
+                                                     if (firstVisibleItemPosition <= LIST_SMOOTH_SCROLL_TO_TOP_THRESHOLD) {
+                                                       list.smoothScrollToPosition(0);
+                                                     } else {
+                                                       list.scrollToPosition(0);
+                                                     }
+                                                   }));
+
+    if (WindowSizeClass.Companion.getWindowSizeClass(getResources()).isSplitPane()) {
+      lifecycleDisposable.add(mainNavigationViewModel.getObservableActiveChatThreadId()
+                                                     .subscribeOn(AndroidSchedulers.mainThread())
+                                                     .subscribe(defaultAdapter::setActiveThreadId));
+    } else {
+      defaultAdapter.setActiveThreadId(0);
+    }
+
+    requireCallback().bindScrollHelper(list, getViewLifecycleOwner(), chatFolderList, color -> {
+      for (int i = 0; i < chatFolderList.getChildCount(); i++) {
+        View child = chatFolderList.getChildAt(i);
+        if (child != null && child.isSelected()) {
+          child.setBackgroundTintList(ColorStateList.valueOf(color));
+        }
+      }
+      return Unit.INSTANCE;
+    });
+
+    smoothScroller = new LinearSmoothScroller(requireContext()) {
+      @Override
+      protected int calculateTimeForScrolling(int dx) {
+        return 150;
+      }
+    };
+  }
+
+  private @NonNull DefaultItemAnimator getChatFolderItemAnimator() {
+    int                 duration = 150;
+    DefaultItemAnimator animator = new DefaultItemAnimator();
+    animator.setAddDuration(duration);
+    animator.setMoveDuration(duration);
+    animator.setRemoveDuration(duration);
+    animator.setChangeDuration(duration);
+    return animator;
+  }
+
+  @Override
+  public void onDestroyView() {
+    coordinator             = null;
+    list                    = null;
+    bottomActionBar         = null;
+    voiceNotePlayerViewStub = null;
+    snapToTopDataObserver   = null;
+    itemAnimator            = null;
+
+    activeAdapter  = null;
+    defaultAdapter = null;
+    searchAdapter  = null;
+
+    super.onDestroyView();
   }
 
   @Override
   public void onResume() {
     super.onResume();
 
-    updateReminders();
-    EventBus.getDefault().register(this);
+    initializeSearchListener();
+    initializeFilterListener();
+    itemAnimator.disable();
+    SpoilerAnnotation.resetRevealedSpoilers();
 
-    if (TextSecurePreferences.isSmsEnabled(requireContext())) {
-      InsightsLauncher.showInsightsModal(requireContext(), requireFragmentManager());
-    }
-
-    SimpleTask.run(getViewLifecycleOwner().getLifecycle(), Recipient::self, this::initializeProfileIcon);
-
-    if ((!searchToolbar.resolved() || !searchToolbar.get().isVisible()) && list.getAdapter() != defaultAdapter) {
-      list.removeItemDecoration(searchAdapterDecoration);
+    if (mainToolbarViewModel.getState().getValue().getMode() != MainToolbarMode.SEARCH && list.getAdapter() != defaultAdapter) {
       setAdapter(defaultAdapter);
     }
 
-    if (activeAdapter != null) {
-      activeAdapter.notifyDataSetChanged();
+    SignalProxyUtil.startListeningToWebsocket();
+
+    if (SignalStore.rateLimit().needsRecaptcha()) {
+      Log.i(TAG, "Recaptcha required.");
+      RecaptchaProofBottomSheetFragment.show(getChildFragmentManager());
+    }
+
+    Badge                              expiredBadge                       = SignalStore.inAppPayments().getExpiredBadge();
+    String                             subscriptionCancellationReason     = SignalStore.inAppPayments().getUnexpectedSubscriptionCancelationReason();
+    UnexpectedSubscriptionCancellation unexpectedSubscriptionCancellation = UnexpectedSubscriptionCancellation.fromStatus(subscriptionCancellationReason);
+    long                               subscriptionFailureTimestamp       = SignalStore.inAppPayments().getUnexpectedSubscriptionCancelationTimestamp();
+    long                               subscriptionFailureWatermark       = SignalStore.inAppPayments().getUnexpectedSubscriptionCancelationWatermark();
+    boolean                            isWatermarkPriorToTimestamp        = subscriptionFailureWatermark < subscriptionFailureTimestamp;
+
+    if (unexpectedSubscriptionCancellation != null &&
+        !SignalStore.inAppPayments().isDonationSubscriptionManuallyCancelled() &&
+        SignalStore.inAppPayments().showCantProcessDialog() &&
+        isWatermarkPriorToTimestamp)
+    {
+      Log.w(TAG, "Displaying bottom sheet for unexpected cancellation: " + unexpectedSubscriptionCancellation, true);
+      MonthlyDonationCanceledBottomSheetDialogFragment.show(getChildFragmentManager());
+      SignalStore.inAppPayments().setUnexpectedSubscriptionCancelationWatermark(subscriptionFailureTimestamp);
+    } else if (unexpectedSubscriptionCancellation != null && SignalStore.inAppPayments().isDonationSubscriptionManuallyCancelled()) {
+      Log.w(TAG, "Unexpected cancellation detected but not displaying dialog because user manually cancelled their subscription: " + unexpectedSubscriptionCancellation, true);
+      SignalStore.inAppPayments().setUnexpectedSubscriptionCancelationWatermark(subscriptionFailureTimestamp);
+    } else if (unexpectedSubscriptionCancellation != null && !SignalStore.inAppPayments().showCantProcessDialog()) {
+      Log.w(TAG, "Unexpected cancellation detected but not displaying dialog because user has silenced it.", true);
+      SignalStore.inAppPayments().setUnexpectedSubscriptionCancelationWatermark(subscriptionFailureTimestamp);
+    }
+
+    if (expiredBadge != null && expiredBadge.isBoost()) {
+      SignalStore.inAppPayments().setExpiredBadge(null);
+
+      Log.w(TAG, "Displaying bottom sheet for an expired badge", true);
+      ExpiredOneTimeBadgeBottomSheetDialogFragment.show(
+          expiredBadge,
+          unexpectedSubscriptionCancellation,
+          SignalStore.inAppPayments().getUnexpectedSubscriptionCancelationChargeFailure(),
+          getParentFragmentManager()
+      );
+    }
+
+    if (this.bannerManager != null) {
+      this.bannerManager.updateContent(bannerView.get());
     }
   }
 
   @Override
   public void onStart() {
     super.onStart();
-    ConversationFragment.prepare(requireContext());
-    ProcessLifecycleOwner.get().getLifecycle().addObserver(visibilityLifecycleObserver);
-  }
-
-  @Override
-  public void onPause() {
-    super.onPause();
-
-    fab.stopPulse();
-    cameraFab.stopPulse();
-    EventBus.getDefault().unregister(this);
+    AppForegroundObserver.addListener(appForegroundObserver);
+    itemAnimator.disable();
   }
 
   @Override
   public void onStop() {
     super.onStop();
-    ProcessLifecycleOwner.get().getLifecycle().removeObserver(visibilityLifecycleObserver);
+    AppForegroundObserver.removeListener(appForegroundObserver);
   }
 
   @Override
-  public void onCreateOptionsMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
-    menu.clear();
-    inflater.inflate(R.menu.text_secure_normal, menu);
+  public void onConfigurationChanged(@NonNull Configuration newConfig) {
+    super.onConfigurationChanged(newConfig);
   }
 
-  @Override
-  public void onPrepareOptionsMenu(Menu menu) {
-    menu.findItem(R.id.menu_insights).setVisible(TextSecurePreferences.isSmsEnabled(requireContext()));
-    menu.findItem(R.id.menu_clear_passphrase).setVisible(!TextSecurePreferences.isPasswordDisabled(requireContext()));
-  }
+  private ContactSearchConfiguration mapSearchStateToConfiguration(@NonNull ContactSearchState state) {
+    if (TextUtils.isEmpty(state.getQuery())) {
+      return ContactSearchConfiguration.build(b -> Unit.INSTANCE);
+    } else {
+      return ContactSearchConfiguration.build(builder -> {
+        ConversationFilterRequest conversationFilterRequest = state.getConversationFilterRequest();
+        boolean                   unreadOnly                = conversationFilterRequest != null && conversationFilterRequest.getFilter() == ConversationFilter.UNREAD;
 
-  @Override
-  public boolean onOptionsItemSelected(@NonNull MenuItem item) {
-    super.onOptionsItemSelected(item);
+        builder.setQuery(state.getQuery());
+        builder.addSection(new ContactSearchConfiguration.Section.Chats(
+            unreadOnly,
+            true,
+            new ContactSearchConfiguration.ExpandConfig(
+                state.getExpandedSections().contains(ContactSearchConfiguration.SectionKey.CHATS),
+                (a) -> MAX_CHATS_ABOVE_FOLD
+            )
+        ));
 
-    switch (item.getItemId()) {
-      case R.id.menu_new_group:         handleCreateGroup();     return true;
-      case R.id.menu_settings:          handleDisplaySettings(); return true;
-      case R.id.menu_clear_passphrase:  handleClearPassphrase(); return true;
-      case R.id.menu_mark_all_read:     handleMarkAllRead();     return true;
-      case R.id.menu_invite:            handleInvite();          return true;
-      case R.id.menu_insights:          handleInsights();        return true;
+        if (!unreadOnly) {
+          builder.addSection(new ContactSearchConfiguration.Section.GroupsWithMembers(
+              true,
+              new ContactSearchConfiguration.ExpandConfig(
+                  state.getExpandedSections().contains(ContactSearchConfiguration.SectionKey.GROUPS_WITH_MEMBERS),
+                  (a) -> MAX_GROUP_MEMBERSHIPS_ABOVE_FOLD
+              )
+          ));
+
+          builder.addSection(new ContactSearchConfiguration.Section.ContactsWithoutThreads(
+              true,
+              new ContactSearchConfiguration.ExpandConfig(
+                  state.getExpandedSections().contains(ContactSearchConfiguration.SectionKey.CONTACTS_WITHOUT_THREADS),
+                  (a) -> MAX_CONTACTS_ABOVE_FOLD
+              )
+          ));
+
+          builder.addSection(new ContactSearchConfiguration.Section.Messages(
+              true,
+              null
+          ));
+
+          builder.withEmptyState(emptyStateBuilder -> {
+            emptyStateBuilder.addSection(ContactSearchConfiguration.Section.Empty.INSTANCE);
+            return Unit.INSTANCE;
+          });
+        } else {
+          builder.arbitrary(
+              conversationFilterRequest.getSource() == ConversationFilterSource.DRAG
+              ? ConversationListSearchAdapter.ChatFilterOptions.WITHOUT_TIP.getCode()
+              : ConversationListSearchAdapter.ChatFilterOptions.WITH_TIP.getCode()
+          );
+        }
+
+        return Unit.INSTANCE;
+      });
     }
-
-    return false;
   }
 
-  @Override
-  public boolean onBackPressed() {
-    return closeSearchIfOpen();
+  private boolean isSearchOpen() {
+    return isSearchVisible() || activeAdapter == searchAdapter;
   }
 
-  private boolean closeSearchIfOpen() {
-    if ((searchToolbar.resolved() && searchToolbar.get().isVisible()) || activeAdapter == searchAdapter) {
-      list.removeItemDecoration(searchAdapterDecoration);
+  private boolean isSearchVisible() {
+    return mainToolbarViewModel.getState().getValue().getMode() == MainToolbarMode.SEARCH;
+  }
+
+  private void closeSearchIfOpen() {
+    if (isSearchOpen()) {
       setAdapter(defaultAdapter);
-      searchToolbar.get().collapse();
-      return true;
-    }
-
-    return false;
-  }
-
-  @Override
-  public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-    if (resultCode != RESULT_OK) {
-      return;
-    }
-
-    if (requestCode == CreateKbsPinActivity.REQUEST_NEW_PIN) {
-      Snackbar.make(fab, R.string.ConfirmKbsPinFragment__pin_created, Snackbar.LENGTH_LONG).setTextColor(Color.WHITE).show();
-      viewModel.onMegaphoneCompleted(Megaphones.Event.PINS_FOR_ALL);
+      mainToolbarViewModel.setToolbarMode(MainToolbarMode.FULL);
+      chatListBackHandler.setEnabled(false);
     }
   }
 
-  @Override
-  public void onConversationClicked(@NonNull ThreadRecord threadRecord) {
+  private void onConversationClicked(@NonNull ThreadRecord threadRecord) {
     hideKeyboard();
     getNavigator().goToConversation(threadRecord.getRecipient().getId(),
                                     threadRecord.getThreadId(),
@@ -353,82 +623,34 @@ public class ConversationListFragment extends MainFragment implements ActionMode
 
   @Override
   public void onShowArchiveClick() {
-    getNavigator().goToArchiveList();
+    if (viewModel.currentSelectedConversations().isEmpty()) {
+      mainNavigationViewModel.goTo(MainNavigationListLocation.ARCHIVE);
+    }
   }
 
-  @Override
-  public void onContactClicked(@NonNull Recipient contact) {
+  private void onContactClicked(@NonNull Recipient contact) {
     SimpleTask.run(getViewLifecycleOwner().getLifecycle(), () -> {
-      return DatabaseFactory.getThreadDatabase(getContext()).getThreadIdIfExistsFor(contact.getId());
+      return SignalDatabase.threads().getThreadIdIfExistsFor(contact.getId());
     }, threadId -> {
       hideKeyboard();
       getNavigator().goToConversation(contact.getId(),
                                       threadId,
-                                      ThreadDatabase.DistributionTypes.DEFAULT,
+                                      ThreadTable.DistributionTypes.DEFAULT,
                                       -1);
     });
   }
 
-  @Override
-  public void onMessageClicked(@NonNull MessageResult message) {
+  private void onMessageClicked(@NonNull MessageResult message) {
     SimpleTask.run(getViewLifecycleOwner().getLifecycle(), () -> {
-      int startingPosition = DatabaseFactory.getMmsSmsDatabase(getContext()).getMessagePositionInConversation(message.threadId, message.receivedTimestampMs);
+      int startingPosition = SignalDatabase.messages().getMessagePositionInConversation(message.getThreadId(), message.getReceivedTimestampMs());
       return Math.max(0, startingPosition);
     }, startingPosition -> {
       hideKeyboard();
-      getNavigator().goToConversation(message.conversationRecipient.getId(),
-                                      message.threadId,
-                                      ThreadDatabase.DistributionTypes.DEFAULT,
+      getNavigator().goToConversation(message.getConversationRecipient().getId(),
+                                      message.getThreadId(),
+                                      ThreadTable.DistributionTypes.DEFAULT,
                                       startingPosition);
     });
-  }
-
-  @Override
-  public void onMegaphoneNavigationRequested(@NonNull Intent intent) {
-    startActivity(intent);
-  }
-
-  @Override
-  public void onMegaphoneNavigationRequested(@NonNull Intent intent, int requestCode) {
-    startActivityForResult(intent, requestCode);
-  }
-
-  @Override
-  public void onMegaphoneToastRequested(@NonNull String string) {
-    Snackbar.make(fab, string, Snackbar.LENGTH_LONG)
-            .setTextColor(Color.WHITE)
-            .show();
-  }
-
-  @Override
-  public @NonNull Activity getMegaphoneActivity() {
-    return requireActivity();
-  }
-
-  @Override
-  public void onMegaphoneSnooze(@NonNull Megaphones.Event event) {
-    viewModel.onMegaphoneSnoozed(event);
-  }
-
-  @Override
-  public void onMegaphoneCompleted(@NonNull Megaphones.Event event) {
-    viewModel.onMegaphoneCompleted(event);
-  }
-
-  @Override
-  public void onMegaphoneDialogFragmentRequested(@NonNull DialogFragment dialogFragment) {
-    dialogFragment.show(getChildFragmentManager(), "megaphone_dialog");
-  }
-
-  private void initializeReminderView() {
-    reminderView.get().setOnDismissListener(this::updateReminders);
-    reminderView.get().setOnActionClickListener(this::onReminderAction);
-  }
-
-  private void onReminderAction(@IdRes int reminderActionId) {
-    if (reminderActionId == R.id.reminder_action_update_now) {
-      PlayStoreUtil.openPlayStoreOrOurApkDownloadPage(requireContext());
-    }
   }
 
   private void hideKeyboard() {
@@ -436,52 +658,133 @@ public class ConversationListFragment extends MainFragment implements ActionMode
     imm.hideSoftInputFromWindow(requireView().getWindowToken(), 0);
   }
 
-  private void initializeProfileIcon(@NonNull Recipient recipient) {
-    ImageView icon = requireView().findViewById(R.id.toolbar_icon);
+  private void initializeSearchListener() {
+    lifecycleDisposable.add(
+        viewModel.getFilterRequestState().subscribe(request -> {
+          updateSearchToolbarHint(request);
+          contactSearchMediator.onConversationFilterRequestChanged(request);
+        })
+    );
 
-    AvatarUtil.loadIconIntoImageView(recipient, icon);
-    icon.setOnClickListener(v -> getNavigator().goToAppSettings());
+    lifecycleDisposable.add(
+        mainToolbarViewModel.getSearchEventsFlowable().subscribe(event -> {
+          if (event instanceof MainToolbarViewModel.Event.Search.Open) {
+            onSearchOpen();
+          } if (event instanceof MainToolbarViewModel.Event.Search.Close) {
+            onSearchClose();
+          } else if (event instanceof MainToolbarViewModel.Event.Search.Query) {
+            onSearchQueryUpdated(((MainToolbarViewModel.Event.Search.Query) event).getQuery());
+          }
+        })
+    );
   }
 
-  private void initializeSearchListener() {
-    searchAction.setOnClickListener(v -> {
-      searchToolbar.get().display(searchAction.getX() + (searchAction.getWidth() / 2.0f),
-                                  searchAction.getY() + (searchAction.getHeight() / 2.0f));
-
-      searchToolbar.get().setListener(new SearchToolbar.SearchListener() {
-        @Override
-        public void onSearchTextChange(String text) {
-          String trimmed = text.trim();
-
-          viewModel.updateQuery(trimmed);
-
-          if (trimmed.length() > 0) {
-            if (activeAdapter != searchAdapter) {
-              setAdapter(searchAdapter);
-              list.removeItemDecoration(searchAdapterDecoration);
-              list.addItemDecoration(searchAdapterDecoration);
-            }
-          } else {
-            if (activeAdapter != defaultAdapter) {
-              list.removeItemDecoration(searchAdapterDecoration);
-              setAdapter(defaultAdapter);
-            }
+  private void initializeFilterListener() {
+    lifecycleDisposable.add(
+        mainToolbarViewModel.getChatEventsFlowable().subscribe(event -> {
+          if (event instanceof MainToolbarViewModel.Event.Chats.ApplyFilter) {
+            handleFilterUnreadChats();
+          } else if (event instanceof MainToolbarViewModel.Event.Chats.ClearFilter) {
+            onClearFilterClick();
+          } else if (event instanceof MainToolbarViewModel.Event.Chats.CloseArchive) {
+            mainNavigationViewModel.goTo(MainNavigationListLocation.CHATS);
           }
-        }
+        })
+    );
+  }
 
-        @Override
-        public void onSearchClosed() {
-          list.removeItemDecoration(searchAdapterDecoration);
-          setAdapter(defaultAdapter);
-        }
-      });
+  private void updateSearchToolbarHint(@NonNull ConversationFilterRequest conversationFilterRequest) {
+    mainToolbarViewModel.setSearchHint(
+        conversationFilterRequest.getFilter() == ConversationFilter.OFF ? R.string.SearchToolbar_search : R.string.SearchToolbar_search_unread_chats
+    );
+  }
+
+  private void initializeVoiceNotePlayer() {
+    mediaControllerOwner.getVoiceNoteMediaController().getVoiceNotePlayerViewState().observe(getViewLifecycleOwner(), state -> {
+      if (state.isPresent()) {
+        requireVoiceNotePlayerView().setState(state.get());
+        requireVoiceNotePlayerView().show();
+      } else if (voiceNotePlayerViewStub.resolved()) {
+        requireVoiceNotePlayerView().hide();
+      }
     });
   }
 
+  private void initializeBanners() {
+    List<Banner<?>> bannerRepositories = List.of(
+        new DeprecatedBuildBanner(),
+        new UnauthorizedBanner(requireContext()),
+        new ServiceOutageBanner(requireContext()),
+        new OutdatedBuildBanner(),
+        new DozeBanner(requireContext(), () -> {
+          bannerManager.updateContent(bannerView.get());
+          return Unit.INSTANCE;
+        }),
+        new CdsTemporaryErrorBanner(getChildFragmentManager()),
+        new CdsPermanentErrorBanner(getChildFragmentManager()),
+        new UsernameOutOfSyncBanner((usernameSyncState) -> {
+          if (usernameSyncState == AccountValues.UsernameSyncState.USERNAME_AND_LINK_CORRUPTED) {
+            startActivityForResult(AppSettingsActivity.usernameRecovery(requireContext()), UsernameEditFragment.REQUEST_CODE);
+          } else {
+            startActivity(AppSettingsActivity.usernameLinkSettings(requireContext()));
+          }
+          return Unit.INSTANCE;
+        }),
+        new MediaRestoreProgressBanner(new MediaRestoreProgressBanner.RestoreProgressBannerListener() {
+          @Override
+          public void onBannerClick() {
+            startActivity(AppSettingsActivity.backupsSettings(requireContext()));
+          }
+
+          @Override
+          public void onActionClick(@NonNull ArchiveRestoreProgressState data) {
+            if (data.getRestoreStatus() == ArchiveRestoreProgressState.RestoreStatus.NOT_ENOUGH_DISK_SPACE) {
+              BackupAlertBottomSheet.create(new BackupAlert.DiskFull(data.getRemainingRestoreSize().toUnitString())).show(getParentFragmentManager(), null);
+            } else if (data.getRestoreState() == RestoreState.RESTORING_MEDIA && data.getRestoreStatus() == ArchiveRestoreProgressState.RestoreStatus.WAITING_FOR_WIFI) {
+              new MaterialAlertDialogBuilder(requireContext())
+                  .setTitle(R.string.ResumeRestoreCellular_resume_using_cellular_title)
+                  .setMessage(R.string.ResumeRestoreCellular_resume_using_cellular_message)
+                  .setNegativeButton(android.R.string.cancel, null)
+                  .setPositiveButton(R.string.BackupStatus__resume, (d, w) -> {
+                    SignalExecutors.BOUNDED.execute(() -> {
+                      SignalStore.backup().setRestoreWithCellular(true);
+                      ArchiveRestoreProgress.forceUpdate();
+                    });
+                  })
+                  .show();
+            }
+          }
+
+          @Override
+          public void onDismissComplete() {
+            bannerManager.updateContent(bannerView.get());
+          }
+        })
+    );
+
+    this.bannerManager = new BannerManager(bannerRepositories);
+    this.bannerManager.updateContent(bannerView.get());
+  }
+
+  private void maybeScheduleRefreshProfileJob() {
+    switch (SignalStore.account().getUsernameSyncState()) {
+      case USERNAME_AND_LINK_CORRUPTED, LINK_CORRUPTED -> AppDependencies.getJobManager().add(new RefreshOwnProfileJob());
+      case IN_SYNC -> {}
+    }
+  }
+
+  private @NonNull VoiceNotePlayerView requireVoiceNotePlayerView() {
+    if (voiceNotePlayerView == null) {
+      voiceNotePlayerView = voiceNotePlayerViewStub.get().findViewById(R.id.voice_note_player_view);
+      voiceNotePlayerView.setListener(new VoiceNotePlayerViewListener());
+    }
+
+    return voiceNotePlayerView;
+  }
+
+
   private void initializeListAdapters() {
-    defaultAdapter          = new ConversationListAdapter(GlideApp.with(this), this);
-    searchAdapter           = new ConversationListSearchAdapter(GlideApp.with(this), this, Locale.getDefault());
-    searchAdapterDecoration = new StickyHeaderDecoration(searchAdapter, false, false);
+    defaultAdapter = new ConversationListAdapter(getViewLifecycleOwner(), Glide.with(this), this, this, this);
 
     setAdapter(defaultAdapter);
 
@@ -489,14 +792,23 @@ public class ConversationListFragment extends MainFragment implements ActionMode
       @Override
       public void onItemRangeInserted(int positionStart, int itemCount) {
         startupStopwatch.split("data-set");
+        SignalLocalMetrics.ColdStart.onConversationListDataLoaded();
         defaultAdapter.unregisterAdapterDataObserver(this);
-        list.post(() -> {
-          AppStartup.getInstance().onCriticalRenderEventEnd();
-          startupStopwatch.split("first-render");
-          startupStopwatch.stop(TAG);
+        if (requireActivity() instanceof MainNavigator.NavigatorProvider) {
+          ((MainNavigator.NavigatorProvider) requireActivity()).onFirstRender();
+        }
+        list.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+          @Override
+          public void onLayoutChange(View v, int left, int top, int right, int bottom, int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            list.removeOnLayoutChangeListener(this);
+            list.post(ConversationListFragment.this::onFirstRender);
+          }
         });
       }
     });
+
+    ConversationUpdateTick conversationUpdateTick = new ConversationUpdateTick(() -> defaultAdapter.notifyTimestampPayloadUpdate());
+    getViewLifecycleOwner().getLifecycle().addObserver(conversationUpdateTick);
   }
 
   @SuppressWarnings("rawtypes")
@@ -510,7 +822,7 @@ public class ConversationListFragment extends MainFragment implements ActionMode
     }
 
     if (adapter instanceof ConversationListAdapter) {
-      ((ConversationListAdapter) adapter).setPagingController(viewModel.getPagingController());
+      ((ConversationListAdapter) adapter).setPagingController(viewModel.getController());
     }
 
     list.setAdapter(adapter);
@@ -523,7 +835,7 @@ public class ConversationListFragment extends MainFragment implements ActionMode
   }
 
   private void initializeTypingObserver() {
-    ApplicationDependencies.getTypingStatusRepository().getTypingThreads().observe(this, threadIds -> {
+    AppDependencies.getTypingStatusRepository().getTypingThreads().observe(getViewLifecycleOwner(), threadIds -> {
       if (threadIds == null) {
         threadIds = Collections.emptySet();
       }
@@ -537,238 +849,206 @@ public class ConversationListFragment extends MainFragment implements ActionMode
   }
 
   private void initializeViewModel() {
-    viewModel = ViewModelProviders.of(this, new ConversationListViewModel.Factory(isArchived())).get(ConversationListViewModel.class);
+    Class<? extends ConversationListViewModel> viewModelClass = isArchived() ? ConversationListViewModel.ArchivedConversationListViewModel.class : ConversationListViewModel.UnarchivedConversationListViewModel.class;
+    viewModel = new ViewModelProvider(requireActivity(), new ConversationListViewModel.Factory(isArchived())).get(viewModelClass);
 
-    viewModel.getSearchResult().observe(getViewLifecycleOwner(), this::onSearchResultChanged);
-    viewModel.getMegaphone().observe(getViewLifecycleOwner(), this::onMegaphoneChanged);
-    viewModel.getConversationList().observe(getViewLifecycleOwner(), this::onSubmitList);
-    viewModel.hasNoConversations().observe(getViewLifecycleOwner(), this::updateEmptyState);
+    lifecycleDisposable.add(viewModel.getConversationsState().subscribe(this::onConversationListChanged));
+    lifecycleDisposable.add(viewModel.getHasNoConversations().subscribe(this::updateEmptyState));
+    lifecycleDisposable.add(viewModel.getWebSocketState().subscribe(pipeState -> requireCallback().updateProxyStatus(pipeState)));
+    lifecycleDisposable.add(viewModel.getChatFolderState().subscribe(this::onChatFoldersChanged));
 
-    visibilityLifecycleObserver = new DefaultLifecycleObserver() {
+    if (viewModel.getConversationFilterRequest().getFilter() == ConversationFilter.UNREAD) {
+      pullView.openAfterNextLayout();
+    }
+
+    appForegroundObserver = new AppForegroundObserver.Listener() {
       @Override
-      public void onStart(@NonNull LifecycleOwner owner) {
+      public void onForeground() {
         viewModel.onVisible();
       }
+
+      @Override
+      public void onBackground() {}
     };
+
+    lifecycleDisposable.add(
+        viewModel.getSelectedState().subscribe(conversations -> {
+          defaultAdapter.setSelectedConversations(conversations);
+          if (conversations.isEmpty()) {
+            endActionModeIfActive();
+          } else {
+            startActionModeIfNotActive();
+            updateMultiSelectState();
+          }
+        })
+    );
   }
 
-  private void onSearchResultChanged(@Nullable SearchResult result) {
-    result = result != null ? result : SearchResult.EMPTY;
-    searchAdapter.updateResults(result);
+  private void onFirstRender() {
+    AppStartup.getInstance().onCriticalRenderEventEnd();
+    startupStopwatch.split("first-render");
+    startupStopwatch.stop(TAG);
+    mediaControllerOwner.getVoiceNoteMediaController().finishPostpone();
 
-    if (result.isEmpty() && activeAdapter == searchAdapter) {
-      searchEmptyState.setText(getString(R.string.SearchFragment_no_results, result.getQuery()));
-      searchEmptyState.setVisibility(View.VISIBLE);
-    } else {
-      searchEmptyState.setVisibility(View.GONE);
+    Context context = getContext();
+    if (context != null) {
+      FrameLayout parent = new FrameLayout(context);
+      parent.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+      CachedInflater.from(context).cacheUntilLimit(R.layout.v2_conversation_item_text_only_incoming, parent, 25);
+      CachedInflater.from(context).cacheUntilLimit(R.layout.v2_conversation_item_text_only_outgoing, parent, 25);
+      CachedInflater.from(context).cacheUntilLimit(R.layout.conversation_item_received_multimedia, parent, 10);
+      CachedInflater.from(context).cacheUntilLimit(R.layout.conversation_item_sent_multimedia, parent, 10);
+      CachedInflater.from(context).cacheUntilLimit(R.layout.conversation_item_update, parent, 5);
+      CachedInflater.from(context).cacheUntilLimit(R.layout.cursor_adapter_header_footer_view, parent, 2);
     }
   }
 
-  private void onMegaphoneChanged(@Nullable Megaphone megaphone) {
-    if (megaphone == null) {
-      if (megaphoneContainer.resolved()) {
-        megaphoneContainer.get().setVisibility(View.GONE);
-        megaphoneContainer.get().removeAllViews();
+  private void onConversationListChanged(@NonNull List<Conversation> conversations) {
+    LinearLayoutManager layoutManager    = (LinearLayoutManager) list.getLayoutManager();
+    int                 firstVisibleItem = layoutManager != null ? layoutManager.findFirstCompletelyVisibleItemPosition() : -1;
+
+    defaultAdapter.submitList(conversations, () -> {
+      if (list == null) {
+        return;
       }
-      return;
-    }
 
-    View view = MegaphoneViewBuilder.build(requireContext(), megaphone, this);
-
-    megaphoneContainer.get().removeAllViews();
-
-    if (view != null) {
-      megaphoneContainer.get().addView(view);
-      megaphoneContainer.get().setVisibility(View.VISIBLE);
-    } else {
-      megaphoneContainer.get().setVisibility(View.GONE);
-
-      if (megaphone.getOnVisibleListener() != null) {
-        megaphone.getOnVisibleListener().onEvent(megaphone, this);
+      if (firstVisibleItem == 0) {
+        list.scrollToPosition(0);
       }
-    }
-
-    viewModel.onMegaphoneVisible(megaphone);
-  }
-
-  private void updateReminders() {
-    Context context = requireContext();
-
-    SimpleTask.run(getViewLifecycleOwner().getLifecycle(), () -> {
-      if (UnauthorizedReminder.isEligible(context)) {
-        return Optional.of(new UnauthorizedReminder(context));
-      } else if (ExpiredBuildReminder.isEligible()) {
-        return Optional.of(new ExpiredBuildReminder(context));
-      } else if (ServiceOutageReminder.isEligible(context)) {
-        ApplicationDependencies.getJobManager().add(new ServiceOutageDetectionJob());
-        return Optional.of(new ServiceOutageReminder(context));
-      } else if (OutdatedBuildReminder.isEligible()) {
-        return Optional.of(new OutdatedBuildReminder(context));
-      } else if (PushRegistrationReminder.isEligible(context)) {
-        return Optional.of((new PushRegistrationReminder(context)));
-      } else if (DozeReminder.isEligible(context)) {
-        return Optional.of(new DozeReminder(context));
-      } else {
-        return Optional.<Reminder>absent();
-      }
-    }, reminder -> {
-      if (reminder.isPresent() && getActivity() != null && !isRemoving()) {
-        if (!reminderView.resolved()) {
-          initializeReminderView();
-        }
-        reminderView.get().showReminder(reminder.get());
-      } else if (reminderView.resolved() && !reminder.isPresent()) {
-        reminderView.get().hide();
-      }
+      onPostSubmitList(conversations.size());
     });
   }
 
-  private void handleCreateGroup() {
-    getNavigator().goToGroupCreation();
+  private void onChatFoldersChanged(List<ChatFolderMappingModel> folders) {
+    chatFolderList.setVisibility(folders.size() > 1 && !isArchived() ? View.VISIBLE : View.GONE);
+    chatFolderAdapter.submitList(new ArrayList<>(folders));
   }
 
-  private void handleDisplaySettings() {
-    getNavigator().goToAppSettings();
-  }
-
-  private void handleClearPassphrase() {
-    Intent intent = new Intent(requireActivity(), KeyCachingService.class);
-    intent.setAction(KeyCachingService.CLEAR_KEY_ACTION);
-    requireActivity().startService(intent);
-  }
-
-  private void handleMarkAllRead() {
-    Context context = requireContext();
-
-    SignalExecutors.BOUNDED.execute(() -> {
-      List<MarkedMessageInfo> messageIds = DatabaseFactory.getThreadDatabase(context).setAllThreadsRead();
-
-      ApplicationDependencies.getMessageNotifier().updateNotification(context);
-      MarkReadReceiver.process(context, messageIds);
-    });
-  }
-
-  private void handleMarkSelectedAsRead() {
-    Context   context               = requireContext();
-    Set<Long> selectedConversations = new HashSet<>(defaultAdapter.getBatchSelectionIds());
+  private void handleMarkAsRead(@NonNull Collection<Long> ids) {
+    Context   context   = requireContext();
+    Stopwatch stopwatch = new Stopwatch("mark-read");
 
     SimpleTask.run(getViewLifecycleOwner().getLifecycle(), () -> {
-      List<MarkedMessageInfo> messageIds = DatabaseFactory.getThreadDatabase(context).setRead(selectedConversations, false);
+      stopwatch.split("task-start");
 
-      ApplicationDependencies.getMessageNotifier().updateNotification(context);
-      MarkReadReceiver.process(context, messageIds);
+      List<MarkedMessageInfo> messageIds = SignalDatabase.threads().setRead(ids);
+      stopwatch.split("db");
+
+      AppDependencies.getMessageNotifier().updateNotification(context);
+      stopwatch.split("notification");
+
+      MarkReadReceiver.process(messageIds);
+      stopwatch.split("process");
 
       return null;
     }, none -> {
-      if (actionMode != null) {
-        actionMode.finish();
-        actionMode = null;
-      }
+      endActionModeIfActive();
+      stopwatch.stop(TAG);
+
     });
   }
 
-  private void handleMarkSelectedAsUnread() {
-    Context   context               = requireContext();
-    Set<Long> selectedConversations = new HashSet<>(defaultAdapter.getBatchSelectionIds());
-
+  private void handleMarkAsUnread(@NonNull Collection<Long> ids) {
     SimpleTask.run(getViewLifecycleOwner().getLifecycle(), () -> {
-      DatabaseFactory.getThreadDatabase(context).setForcedUnread(selectedConversations);
-      StorageSyncHelper.scheduleSyncForDataChange();
+      SignalDatabase.threads().setForcedUnread(ids);
       return null;
-    }, none -> {
-      if (actionMode != null) {
-        actionMode.finish();
-        actionMode = null;
-      }
-    });
+    }, none -> endActionModeIfActive());
   }
 
-  private void handleInvite() {
-    getNavigator().goToInvite();
-  }
-
-  private void handleInsights() {
-    getNavigator().goToInsights();
+  private void handleFilterUnreadChats() {
+    pullView.toggle();
+    pullViewAppBarLayout.setExpanded(false, true);
   }
 
   @SuppressLint("StaticFieldLeak")
-  private void handleArchiveAllSelected() {
-    Set<Long> selectedConversations = new HashSet<>(defaultAdapter.getBatchSelectionIds());
+  private void handleArchive(@NonNull Collection<Long> ids, boolean showProgress) {
+    Set<Long> selectedConversations = new HashSet<>(ids);
     int       count                 = selectedConversations.size();
     String    snackBarTitle         = getResources().getQuantityString(getArchivedSnackbarTitleRes(), count, count);
 
-    new SnackbarAsyncTask<Void>(getViewLifecycleOwner().getLifecycle(),
-                                requireView(),
-                                snackBarTitle,
-                                getString(R.string.ConversationListFragment_undo),
-                                getResources().getColor(R.color.amber_500),
-                                Snackbar.LENGTH_LONG, true)
-    {
+    lifecycleDisposable.add(Completable
+        .fromAction(() -> archiveThreads(selectedConversations))
+        .subscribeOn(Schedulers.io())
+        .observeOn(AndroidSchedulers.mainThread())
+        .subscribe(() -> {
+          endActionModeIfActive();
 
-      @Override
-      protected void onPostExecute(Void result) {
-        super.onPostExecute(result);
-
-        if (actionMode != null) {
-          actionMode.finish();
-          actionMode = null;
-        }
-      }
-
-      @Override
-      protected void executeAction(@Nullable Void parameter) {
-        archiveThreads(selectedConversations);
-      }
-
-      @Override
-      protected void reverseAction(@Nullable Void parameter) {
-        reverseArchiveThreads(selectedConversations);
-      }
-    }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
+          mainNavigationViewModel.setSnackbar(new SnackbarState(
+              snackBarTitle,
+              new SnackbarState.ActionState(
+                  getString(R.string.ConversationListFragment_undo),
+                  R.color.amber_500,
+                  () -> {
+                    SignalExecutors.BOUNDED_IO.execute(() -> reverseArchiveThreads(selectedConversations));
+                    return Unit.INSTANCE;
+                  }
+              ),
+              showProgress,
+              SnackbarDuration.Long
+          ));
+        }));
   }
 
   @SuppressLint("StaticFieldLeak")
-  private void handleDeleteAllSelected() {
-    int                 conversationsCount = defaultAdapter.getBatchSelectionIds().size();
-    AlertDialog.Builder alert              = new AlertDialog.Builder(getActivity());
-    alert.setIcon(R.drawable.ic_warning);
-    alert.setTitle(getActivity().getResources().getQuantityString(R.plurals.ConversationListFragment_delete_selected_conversations,
-                                                                  conversationsCount, conversationsCount));
-    alert.setMessage(getActivity().getResources().getQuantityString(R.plurals.ConversationListFragment_this_will_permanently_delete_all_n_selected_conversations,
-                                                                    conversationsCount, conversationsCount));
+  private void handleDelete(@NonNull Collection<Long> ids) {
+    if (DeleteSyncEducationDialog.shouldShow()) {
+      lifecycleDisposable.add(
+          DeleteSyncEducationDialog.show(getChildFragmentManager())
+                                   .subscribe(() -> handleDelete(ids))
+      );
+
+      return;
+    }
+
+    int                        conversationsCount = ids.size();
+    MaterialAlertDialogBuilder alert              = new MaterialAlertDialogBuilder(requireActivity());
+    Context                    context            = requireContext();
+
+    alert.setTitle(context.getResources().getQuantityString(R.plurals.ConversationListFragment_delete_selected_conversations,
+                                                            conversationsCount, conversationsCount));
+
+    if (SignalStore.account().isMultiDevice()) {
+      alert.setMessage(context.getResources().getQuantityString(R.plurals.ConversationListFragment_this_will_permanently_delete_all_n_selected_conversations_linked_device,
+                                                                conversationsCount, conversationsCount));
+    } else {
+      alert.setMessage(context.getResources().getQuantityString(R.plurals.ConversationListFragment_this_will_permanently_delete_all_n_selected_conversations,
+                                                                conversationsCount, conversationsCount));
+    }
+
     alert.setCancelable(true);
 
     alert.setPositiveButton(R.string.delete, (dialog, which) -> {
-      final Set<Long> selectedConversations = defaultAdapter.getBatchSelectionIds();
+      final Set<Long> selectedConversations = new HashSet<>(ids);
 
       if (!selectedConversations.isEmpty()) {
         new AsyncTask<Void, Void, Void>() {
-          private ProgressDialog dialog;
+          private SignalProgressDialog dialog;
 
           @Override
           protected void onPreExecute() {
-            dialog = ProgressDialog.show(getActivity(),
-                                         getActivity().getString(R.string.ConversationListFragment_deleting),
-                                         getActivity().getString(R.string.ConversationListFragment_deleting_selected_conversations),
-                                         true, false);
+            dialog = SignalProgressDialog.show(requireActivity(),
+                                               context.getString(R.string.ConversationListFragment_deleting),
+                                               context.getResources().getQuantityString(R.plurals.ConversationListFragment_deleting_selected_conversations, conversationsCount),
+                                               true,
+                                               false);
           }
 
           @Override
           protected Void doInBackground(Void... params) {
-            DatabaseFactory.getThreadDatabase(getActivity()).deleteConversations(selectedConversations);
-            ApplicationDependencies.getMessageNotifier().updateNotification(getActivity());
+            Log.d(TAG, "[handleDelete] Deleting " + selectedConversations.size() + " chats");
+            SignalDatabase.threads().deleteConversations(selectedConversations, true);
+            AppDependencies.getMessageNotifier().updateNotification(requireActivity());
+            Log.d(TAG, "[handleDelete] Delete complete");
             return null;
           }
 
           @Override
           protected void onPostExecute(Void result) {
             dialog.dismiss();
-            if (actionMode != null) {
-              actionMode.finish();
-              actionMode = null;
-            }
+            endActionModeIfActive();
           }
-        }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
+        }.executeOnExecutor(SignalExecutors.BOUNDED);
       }
     });
 
@@ -776,187 +1056,210 @@ public class ConversationListFragment extends MainFragment implements ActionMode
     alert.show();
   }
 
-  private void handlePinAllSelected() {
-    final Set<Long> toPin = new LinkedHashSet<>(Stream.of(defaultAdapter.getBatchSelection())
+  private void handlePin(@NonNull Collection<Conversation> conversations) {
+    final Set<Long> toPin = new LinkedHashSet<>(Stream.of(conversations)
                                                       .filterNot(conversation -> conversation.getThreadRecord().isPinned())
                                                       .map(conversation -> conversation.getThreadRecord().getThreadId())
                                                       .toList());
 
     if (toPin.size() + viewModel.getPinnedCount() > MAXIMUM_PINNED_CONVERSATIONS) {
-      Snackbar.make(fab,
-                    getString(R.string.conversation_list__you_can_only_pin_up_to_d_chats, MAXIMUM_PINNED_CONVERSATIONS),
-                    Snackbar.LENGTH_LONG)
-              .setTextColor(Color.WHITE)
-              .show();
-      actionMode.finish();
+      mainNavigationViewModel.setSnackbar(new SnackbarState(
+          getString(R.string.conversation_list__you_can_only_pin_up_to_d_chats, MAXIMUM_PINNED_CONVERSATIONS),
+          null,
+          false,
+          SnackbarDuration.Long
+      ));
+
+      endActionModeIfActive();
       return;
     }
 
     SimpleTask.run(SignalExecutors.BOUNDED, () -> {
-      ThreadDatabase db = DatabaseFactory.getThreadDatabase(ApplicationDependencies.getApplication());
+      ThreadTable db = SignalDatabase.threads();
 
       db.pinConversations(toPin);
+      ConversationUtil.refreshRecipientShortcuts();
 
       return null;
     }, unused -> {
-      if (actionMode != null) {
-        actionMode.finish();
-      }
+      endActionModeIfActive();
     });
   }
 
-  private void handleUnpinAllSelected() {
-    final Set<Long> toPin = new HashSet<>(defaultAdapter.getBatchSelectionIds());
+  private void handleUnpin(@NonNull Collection<Long> ids) {
+    SimpleTask.run(SignalExecutors.BOUNDED, () -> {
+      ThreadTable db = SignalDatabase.threads();
+
+      db.unpinConversations(ids);
+      ConversationUtil.refreshRecipientShortcuts();
+
+      return null;
+    }, unused -> {
+      endActionModeIfActive();
+    });
+  }
+
+  private void handleMute(@NonNull Collection<Conversation> conversations) {
+    MuteDialog.show(requireContext(), until -> {
+      updateMute(conversations, until);
+    });
+  }
+
+  private void handleUnmute(@NonNull Collection<Conversation> conversations) {
+    updateMute(conversations, 0);
+  }
+
+  private void updateMute(@NonNull Collection<Conversation> conversations, long until) {
+    SimpleProgressDialog.DismissibleDialog dialog = SimpleProgressDialog.showDelayed(requireContext(), 250, 250);
 
     SimpleTask.run(SignalExecutors.BOUNDED, () -> {
-      ThreadDatabase db = DatabaseFactory.getThreadDatabase(ApplicationDependencies.getApplication());
-
-      db.unpinConversations(toPin);
-
+      List<RecipientId> recipientIds = conversations.stream()
+                                                    .map(conversation -> conversation.getThreadRecord().getRecipient().live().get())
+                                                    .filter(r -> r.getMuteUntil() != until)
+                                                    .map(Recipient::getId)
+                                                    .collect(Collectors.toList());
+      SignalDatabase.recipients().setMuted(recipientIds, until);
       return null;
     }, unused -> {
-      if (actionMode != null) {
-        actionMode.finish();
-      }
+      endActionModeIfActive();
+      dialog.dismiss();
     });
-  }
-
-  private void handleSelectAllThreads() {
-    defaultAdapter.selectAllThreads();
-    actionMode.setTitle(String.valueOf(defaultAdapter.getBatchSelectionIds().size()));
   }
 
   private void handleCreateConversation(long threadId, Recipient recipient, int distributionType) {
-    getNavigator().goToConversation(recipient.getId(), threadId, distributionType, -1);
+    SimpleTask.run(getLifecycle(), () -> {
+      ChatWallpaper wallpaper = recipient.resolve().getWallpaper();
+      if (wallpaper != null && !wallpaper.prefetch(requireContext(), 250)) {
+        Log.w(TAG, "Failed to prefetch wallpaper.");
+      }
+      return null;
+    }, (nothing) -> {
+      getNavigator().goToConversation(recipient.getId(), threadId, distributionType, -1);
+    });
   }
 
-  private void onSubmitList(@NonNull List<Conversation> conversationList) {
-    defaultAdapter.submitList(conversationList);
-    onPostSubmitList(conversationList.size());
+  private void startActionModeIfNotActive() {
+    if (!mainToolbarViewModel.isInActionMode()) {
+      startActionMode();
+    }
+  }
+
+  private void startActionMode() {
+    ViewUtil.animateIn(bottomActionBar, bottomActionBar.getEnterAnimation());
+    requireCallback().onMultiSelectStarted();
+  }
+
+  public void endActionModeIfActive() {
+    if (mainToolbarViewModel.isInActionMode()) {
+      endActionMode();
+    }
+  }
+
+  private void endActionMode() {
+    ViewUtil.animateOut(bottomActionBar, bottomActionBar.getExitAnimation());
+    requireCallback().onMultiSelectFinished();
+    viewModel.endSelection();
   }
 
   void updateEmptyState(boolean isConversationEmpty) {
     if (isConversationEmpty) {
       Log.i(TAG, "Received an empty data set.");
-      list.setVisibility(View.INVISIBLE);
-      emptyState.get().setVisibility(View.VISIBLE);
-      fab.startPulse(3 * 1000);
-      cameraFab.startPulse(3 * 1000);
 
       SignalStore.onboarding().setShowNewGroup(true);
       SignalStore.onboarding().setShowInviteFriends(true);
-    } else {
-      list.setVisibility(View.VISIBLE);
-      fab.stopPulse();
-      cameraFab.stopPulse();
-
-      if (emptyState.resolved()) {
-        emptyState.get().setVisibility(View.GONE);
-      }
     }
   }
 
   protected void onPostSubmitList(int conversationCount) {
     if (conversationCount >= 6 && (SignalStore.onboarding().shouldShowInviteFriends() || SignalStore.onboarding().shouldShowNewGroup())) {
       SignalStore.onboarding().clearAll();
-      ApplicationDependencies.getMegaphoneRepository().markFinished(Megaphones.Event.ONBOARDING);
+      AppDependencies.getMegaphoneRepository().markFinished(Megaphones.Event.ONBOARDING);
     }
   }
 
   @Override
-  public void onConversationClick(Conversation conversation) {
-    if (actionMode == null) {
+  public void onConversationClick(@NonNull Conversation conversation) {
+    if (!mainToolbarViewModel.isInActionMode()) {
       handleCreateConversation(conversation.getThreadRecord().getThreadId(), conversation.getThreadRecord().getRecipient(), conversation.getThreadRecord().getDistributionType());
     } else {
-      defaultAdapter.toggleConversationInBatchSet(conversation);
-
-      if (defaultAdapter.getBatchSelectionIds().size() == 0) {
-        actionMode.finish();
-      } else {
-        actionMode.setTitle(String.valueOf(defaultAdapter.getBatchSelectionIds().size()));
-        setCorrectMenuVisibility(actionMode.getMenu());
-      }
+      viewModel.toggleConversationSelected(conversation);
     }
   }
 
   @Override
-  public boolean onConversationLongClick(Conversation conversation) {
-    if (actionMode != null) {
+  public boolean onConversationLongClick(@NonNull Conversation conversation, @NonNull View view) {
+    if (mainToolbarViewModel.isInActionMode()) {
       onConversationClick(conversation);
       return true;
     }
 
-    defaultAdapter.initializeBatchMode(true);
-    defaultAdapter.toggleConversationInBatchSet(conversation);
+    if (activeContextMenu != null) {
+      Log.w(TAG, "Already showing a context menu.");
+      return true;
+    }
 
-    actionMode = ((AppCompatActivity) getActivity()).startSupportActionMode(ConversationListFragment.this);
+    view.setSelected(true);
+
+    Collection<Long> id = Collections.singleton(conversation.getThreadRecord().getThreadId());
+
+    List<ActionItem> items = new ArrayList<>();
+
+    if (!conversation.getThreadRecord().isArchived()) {
+      if (conversation.getThreadRecord().isRead()) {
+        items.add(new ActionItem(R.drawable.symbol_chat_badge_24, getResources().getQuantityString(R.plurals.ConversationListFragment_unread_plural, 1), () -> handleMarkAsUnread(id)));
+      } else {
+        items.add(new ActionItem(R.drawable.symbol_chat_24, getResources().getQuantityString(R.plurals.ConversationListFragment_read_plural, 1), () -> handleMarkAsRead(id)));
+      }
+
+      if (conversation.getThreadRecord().isPinned()) {
+        items.add(new ActionItem(R.drawable.symbol_pin_slash_24, getResources().getString(R.string.ConversationListFragment_unpin), () -> handleUnpin(id)));
+      } else {
+        items.add(new ActionItem(R.drawable.symbol_pin_24, getResources().getString(R.string.ConversationListFragment_pin), () -> handlePin(Collections.singleton(conversation))));
+      }
+
+      if (conversation.getThreadRecord().getRecipient().live().get().isMuted()) {
+        items.add(new ActionItem(R.drawable.symbol_bell_24, getResources().getString(R.string.ConversationListFragment_unmute), () -> handleUnmute(Collections.singleton(conversation))));
+      } else {
+        items.add(new ActionItem(R.drawable.symbol_bell_slash_24, getResources().getString(R.string.ConversationListFragment_mute), () -> handleMute(Collections.singleton(conversation))));
+      }
+    }
+
+    items.add(new ActionItem(R.drawable.symbol_check_circle_24, getString(R.string.ConversationListFragment_select), () -> {
+      viewModel.startSelection(conversation);
+      startActionMode();
+    }));
+
+    if (conversation.getThreadRecord().isArchived()) {
+      items.add(new ActionItem(R.drawable.symbol_archive_up_24, getResources().getString(R.string.ConversationListFragment_unarchive), () -> handleArchive(id, false)));
+    } else {
+      if (viewModel.getCurrentFolder().getFolderType() == ChatFolderRecord.FolderType.ALL &&
+          (conversation.getThreadRecord().getRecipient().isIndividual() ||
+           conversation.getThreadRecord().getRecipient().isPushV2Group()))
+      {
+        items.add(new ActionItem(R.drawable.symbol_folder_add, getString(R.string.ConversationListFragment_add_to_folder), () ->
+            showAddToFolderBottomSheet(conversation)
+        ));
+      } else if (viewModel.getCurrentFolder().getFolderType() != ChatFolderRecord.FolderType.ALL) {
+        items.add(new ActionItem(R.drawable.symbol_folder_minus, getString(R.string.ConversationListFragment_remove_from_folder), () -> viewModel.removeChatFromFolder(conversation.getThreadRecord().getThreadId())));
+      }
+      items.add(new ActionItem(R.drawable.symbol_archive_24, getResources().getString(R.string.ConversationListFragment_archive), () -> handleArchive(id, false)));
+    }
+
+    items.add(new ActionItem(R.drawable.symbol_trash_24, getResources().getString(R.string.ConversationListFragment_delete), () -> handleDelete(id)));
+
+    activeContextMenu = new SignalContextMenu.Builder(view, list)
+        .offsetX(ViewUtil.dpToPx(12))
+        .offsetY(ViewUtil.dpToPx(12))
+        .onDismiss(() -> {
+          activeContextMenu = null;
+          view.setSelected(false);
+          list.suppressLayout(false);
+        })
+        .show(items);
+
+    list.suppressLayout(true);
 
     return true;
-  }
-
-  @Override
-  public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-    MenuInflater inflater = getActivity().getMenuInflater();
-
-    inflater.inflate(R.menu.conversation_list_batch_pin, menu);
-    inflater.inflate(getActionModeMenuRes(), menu);
-    inflater.inflate(R.menu.conversation_list_batch, menu);
-
-    mode.setTitle("1");
-
-    WindowUtil.setStatusBarColor(requireActivity().getWindow(), getResources().getColor(R.color.action_mode_status_bar));
-
-    return true;
-  }
-
-  @Override
-  public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
-    setCorrectMenuVisibility(menu);
-    return false;
-  }
-
-  @Override
-  public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
-    switch (item.getItemId()) {
-      case R.id.menu_select_all:       handleSelectAllThreads();     return true;
-      case R.id.menu_delete_selected:  handleDeleteAllSelected();    return true;
-      case R.id.menu_pin_selected:     handlePinAllSelected();       return true;
-      case R.id.menu_unpin_selected:   handleUnpinAllSelected();     return true;
-      case R.id.menu_archive_selected: handleArchiveAllSelected();   return true;
-      case R.id.menu_mark_as_read:     handleMarkSelectedAsRead();   return true;
-      case R.id.menu_mark_as_unread:   handleMarkSelectedAsUnread(); return true;
-    }
-
-    return false;
-  }
-
-  @Override
-  public void onDestroyActionMode(ActionMode mode) {
-    defaultAdapter.initializeBatchMode(false);
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-      TypedArray color = getActivity().getTheme().obtainStyledAttributes(new int[] {android.R.attr.statusBarColor});
-      WindowUtil.setStatusBarColor(getActivity().getWindow(), color.getColor(0, Color.BLACK));
-      color.recycle();
-    }
-
-    if (Build.VERSION.SDK_INT >= 23) {
-      TypedArray lightStatusBarAttr = getActivity().getTheme().obtainStyledAttributes(new int[] {android.R.attr.windowLightStatusBar});
-      int        current            = getActivity().getWindow().getDecorView().getSystemUiVisibility();
-      int        statusBarMode      = lightStatusBarAttr.getBoolean(0, false) ? current | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                                                                              : current & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-
-      getActivity().getWindow().getDecorView().setSystemUiVisibility(statusBarMode);
-
-      lightStatusBarAttr.recycle();
-    }
-
-    actionMode = null;
-  }
-
-  @Subscribe(threadMode = ThreadMode.MAIN)
-  public void onEvent(ReminderUpdateEvent event) {
-    updateReminders();
   }
 
   @Subscribe(threadMode = ThreadMode.MAIN, sticky = true)
@@ -965,94 +1268,304 @@ public class ConversationListFragment extends MainFragment implements ActionMode
     closeSearchIfOpen();
   }
 
-  private void setCorrectMenuVisibility(@NonNull Menu menu) {
-    boolean hasUnread   = Stream.of(defaultAdapter.getBatchSelection()).anyMatch(conversation -> !conversation.getThreadRecord().isRead());
-    boolean hasUnpinned = Stream.of(defaultAdapter.getBatchSelection()).anyMatch(conversation -> !conversation.getThreadRecord().isPinned());
+  private void showAddToFolderBottomSheet(Conversation conversation) {
+    showAddToFolderBottomSheet(
+        Collections.singletonList(conversation.getThreadRecord().getThreadId()),
+        Collections.singletonList(getThreadType(conversation))
+    );
+  }
+
+  private void showAddToFolderBottomSheet(Set<Conversation> conversations) {
+    List<Long>    threadIds   = new ArrayList<>();
+    List<Integer> threadTypes = new ArrayList<>();
+
+    for (Conversation conversation : conversations) {
+      threadIds.add(conversation.getThreadRecord().getThreadId());
+      threadTypes.add(getThreadType(conversation));
+    }
+
+    showAddToFolderBottomSheet(
+        threadIds,
+        threadTypes
+    );
+  }
+
+  private int getThreadType(Conversation conversation) {
+    boolean isIndividual = conversation.getThreadRecord().getRecipient().isIndividual();
+    boolean isGroup      = conversation.getThreadRecord().getRecipient().isPushGroup();
+    int     type;
+    if (isIndividual) {
+      type = AddToFolderBottomSheet.ThreadType.INDIVIDUAL.getValue();
+    } else if (isGroup) {
+      type = AddToFolderBottomSheet.ThreadType.GROUP.getValue();
+    } else {
+      type = AddToFolderBottomSheet.ThreadType.OTHER.getValue();
+    }
+    return type;
+  }
+
+  private void showAddToFolderBottomSheet(List<Long> threadIds, List<Integer> threadTypes) {
+    List<ChatFolderRecord> folders = viewModel.getFolders().stream().map(ChatFolderMappingModel::getChatFolder).collect(Collectors.toList());
+    AddToFolderBottomSheet.showChatFolderSheet(
+        folders,
+        threadIds,
+        threadTypes,
+        this::endActionModeIfActive
+    ).show(getParentFragmentManager(), BottomSheetUtil.STANDARD_BOTTOM_SHEET_FRAGMENT_TAG);
+  }
+
+  private void updateMultiSelectState() {
+    int     count       = viewModel.currentSelectedConversations().size();
+    boolean hasUnread   = Stream.of(viewModel.currentSelectedConversations()).anyMatch(conversation -> !conversation.getThreadRecord().isRead());
+    boolean hasUnpinned = Stream.of(viewModel.currentSelectedConversations()).anyMatch(conversation -> !conversation.getThreadRecord().isPinned());
+    boolean hasUnmuted  = Stream.of(viewModel.currentSelectedConversations()).anyMatch(conversation -> !conversation.getThreadRecord().getRecipient().live().get().isMuted());
     boolean canPin      = viewModel.getPinnedCount() < MAXIMUM_PINNED_CONVERSATIONS;
 
+    if (mainToolbarViewModel.isInActionMode()) {
+      mainToolbarViewModel.setActionModeCount(count);
+    }
+
+    List<ActionItem> items = new ArrayList<>();
+
+    Set<Long> selectionIds = viewModel.currentSelectedConversations()
+                                      .stream()
+                                      .map(conversation -> conversation.getThreadRecord().getThreadId())
+                                      .collect(Collectors.toSet());
+
     if (hasUnread) {
-      menu.findItem(R.id.menu_mark_as_unread).setVisible(false);
-      menu.findItem(R.id.menu_mark_as_read).setVisible(true);
+      items.add(new ActionItem(R.drawable.symbol_chat_24, getResources().getQuantityString(R.plurals.ConversationListFragment_read_plural, count), () -> handleMarkAsRead(selectionIds)));
     } else {
-      menu.findItem(R.id.menu_mark_as_unread).setVisible(true);
-      menu.findItem(R.id.menu_mark_as_read).setVisible(false);
+      items.add(new ActionItem(R.drawable.symbol_chat_badge_24, getResources().getQuantityString(R.plurals.ConversationListFragment_unread_plural, count), () -> handleMarkAsUnread(selectionIds)));
     }
 
     if (!isArchived() && hasUnpinned && canPin) {
-      menu.findItem(R.id.menu_pin_selected).setVisible(true);
-      menu.findItem(R.id.menu_unpin_selected).setVisible(false);
+      items.add(new ActionItem(R.drawable.symbol_pin_24, getResources().getString(R.string.ConversationListFragment_pin), () -> handlePin(viewModel.currentSelectedConversations())));
     } else if (!isArchived() && !hasUnpinned) {
-      menu.findItem(R.id.menu_pin_selected).setVisible(false);
-      menu.findItem(R.id.menu_unpin_selected).setVisible(true);
-    } else {
-      menu.findItem(R.id.menu_pin_selected).setVisible(false);
-      menu.findItem(R.id.menu_unpin_selected).setVisible(false);
+      items.add(new ActionItem(R.drawable.symbol_pin_slash_24, getResources().getString(R.string.ConversationListFragment_unpin), () -> handleUnpin(selectionIds)));
     }
+
+    if (isArchived()) {
+      items.add(new ActionItem(R.drawable.symbol_archive_up_24, getResources().getString(R.string.ConversationListFragment_unarchive), () -> handleArchive(selectionIds, true)));
+    } else {
+      items.add(new ActionItem(R.drawable.symbol_archive_24, getResources().getString(R.string.ConversationListFragment_archive), () -> handleArchive(selectionIds, true)));
+    }
+
+    items.add(new ActionItem(R.drawable.symbol_trash_24, getResources().getString(R.string.ConversationListFragment_delete), () -> handleDelete(selectionIds)));
+
+    if (hasUnmuted) {
+      items.add(new ActionItem(R.drawable.symbol_bell_slash_24, getResources().getString(R.string.ConversationListFragment_mute), () -> handleMute(viewModel.currentSelectedConversations())));
+    } else {
+      items.add(new ActionItem(R.drawable.symbol_bell_24, getResources().getString(R.string.ConversationListFragment_unmute), () -> handleUnmute(viewModel.currentSelectedConversations())));
+    }
+
+    items.add(new ActionItem(R.drawable.symbol_check_circle_24, getString(R.string.ConversationListFragment_select_all), viewModel::onSelectAllClick));
+
+    if (!isArchived()) {
+      items.add(new ActionItem(R.drawable.symbol_folder_add, getString(R.string.ConversationListFragment_add_to_folder), () -> {
+        showAddToFolderBottomSheet(viewModel.currentSelectedConversations());
+      }));
+    }
+
+    bottomActionBar.setItems(items);
   }
 
-  protected Toolbar getToolbar(@NonNull View rootView) {
-    return rootView.findViewById(R.id.toolbar);
+  protected Callback requireCallback() {
+    return ((Callback) requireActivity());
   }
 
   protected @PluralsRes int getArchivedSnackbarTitleRes() {
     return R.plurals.ConversationListFragment_conversations_archived;
   }
 
-  protected @MenuRes int getActionModeMenuRes() {
-    return R.menu.conversation_list_batch_archive;
-  }
-
   protected @DrawableRes int getArchiveIconRes() {
-    return R.drawable.ic_archive_white_36dp;
+    return R.drawable.symbol_archive_24;
   }
 
   @WorkerThread
   protected void archiveThreads(Set<Long> threadIds) {
-    DatabaseFactory.getThreadDatabase(getActivity()).setArchived(threadIds, true);
+    SignalDatabase.threads().setArchived(threadIds, true);
   }
 
   @WorkerThread
   protected void reverseArchiveThreads(Set<Long> threadIds) {
-    DatabaseFactory.getThreadDatabase(getActivity()).setArchived(threadIds, false);
+    SignalDatabase.threads().setArchived(threadIds, false);
   }
 
   @SuppressLint("StaticFieldLeak")
-  protected void onItemSwiped(long threadId, int unreadCount) {
-    new SnackbarAsyncTask<Long>(getViewLifecycleOwner().getLifecycle(),
-                                requireView(),
-                                getResources().getQuantityString(R.plurals.ConversationListFragment_conversations_archived, 1, 1),
-                                getString(R.string.ConversationListFragment_undo),
-                                getResources().getColor(R.color.amber_500),
-                                Snackbar.LENGTH_LONG,
-                                false)
-    {
-      @Override
-      protected void executeAction(@Nullable Long parameter) {
-        DatabaseFactory.getThreadDatabase(getActivity()).archiveConversation(threadId);
+  protected void onItemSwiped(long threadId, int unreadCount, int unreadSelfMentionsCount) {
+    archiveDecoration.onArchiveStarted();
+    itemAnimator.enable();
 
-        if (unreadCount > 0) {
-          List<MarkedMessageInfo> messageIds = DatabaseFactory.getThreadDatabase(getActivity()).setRead(threadId, false);
-          ApplicationDependencies.getMessageNotifier().updateNotification(getActivity());
-          MarkReadReceiver.process(getActivity(), messageIds);
-        }
+    lifecycleDisposable.add(
+        Single
+            .fromCallable(() -> {
+              List<Long> pinnedThreadIds = SignalDatabase.threads().getPinnedThreadIds();
+              SignalDatabase.threads().archiveConversation(threadId);
+
+              ConversationUtil.refreshRecipientShortcuts();
+
+              return pinnedThreadIds;
+            })
+            .subscribeOn(Schedulers.io())
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe(pinnedThreadIds -> {
+              mainNavigationViewModel.setSnackbar(new SnackbarState(
+                  getResources().getQuantityString(R.plurals.ConversationListFragment_conversations_archived, 1, 1),
+                  new SnackbarState.ActionState(
+                      getString(R.string.ConversationListFragment_undo),
+                      R.color.amber_500,
+                      () -> {
+                        SignalExecutors.BOUNDED_IO.execute(() -> {
+                          SignalDatabase.threads().unarchiveConversation(threadId);
+                          SignalDatabase.threads().restorePins(pinnedThreadIds);
+
+                          ConversationUtil.refreshRecipientShortcuts();
+                        });
+
+                        return Unit.INSTANCE;
+                      }
+                  ),
+                  false,
+                  SnackbarDuration.Long
+              ));
+            })
+    );
+  }
+
+  @Override
+  public void onClearFilterClick() {
+    pullView.toggle();
+    pullViewAppBarLayout.setExpanded(false, true);
+  }
+
+  @Override
+  public boolean isScrolled() {
+    return list.canScrollVertically(-1);
+  }
+
+  @Override
+  public void onChatFolderClicked(@NonNull ChatFolderRecord chatFolder) {
+    int oldIndex = -1;
+    int newIndex = -1;
+
+    for (int i = 0; i < viewModel.getFolders().size(); i++) {
+      if (oldIndex != -1 && newIndex != -1) {
+        break;
       }
 
-      @Override
-      protected void reverseAction(@Nullable Long parameter) {
-        DatabaseFactory.getThreadDatabase(getActivity()).unarchiveConversation(threadId);
+      ChatFolderMappingModel folder = viewModel.getFolders().get(i);
+      if (folder.isSelected()) {
+        oldIndex = i;
+      }
+      if (folder.getChatFolder().getId() == chatFolder.getId()) {
+        newIndex = i;
+      }
+    }
 
-        if (unreadCount > 0) {
-          DatabaseFactory.getThreadDatabase(getActivity()).incrementUnread(threadId, unreadCount);
-          ApplicationDependencies.getMessageNotifier().updateNotification(getActivity());
+    if (isScrolled()) {
+      list.smoothScrollToPosition(0);
+    }
+
+    if (oldIndex == newIndex) {
+      return;
+    }
+
+    if (oldIndex < newIndex) {
+      smoothScroller.setTargetPosition(Math.min(newIndex + 1, viewModel.getFolders().size()));
+    } else {
+      smoothScroller.setTargetPosition(Math.max(newIndex - 1, 0));
+    }
+
+    if (chatFolderList.getLayoutManager() != null) {
+      chatFolderList.getLayoutManager().startSmoothScroll(smoothScroller);
+    }
+
+    viewModel.select(chatFolder);
+  }
+
+  @Override
+  public void onEdit(@NonNull ChatFolderRecord chatFolder) {
+    startActivity(AppSettingsActivity.createChatFolder(requireContext(), chatFolder.getId(), null));
+  }
+
+  @Override
+  public void onMuteAll(@NonNull ChatFolderRecord chatFolder) {
+    MuteDialog.show(requireContext(), until -> viewModel.onUpdateMute(chatFolder, until));
+  }
+
+  @Override
+  public void onUnmuteAll(@NonNull ChatFolderRecord chatFolder) {
+    viewModel.onUpdateMute(chatFolder, 0);
+  }
+
+  @Override
+  public void onReadAll(@NonNull ChatFolderRecord chatFolder) {
+    if (chatFolder.getFolderType() == ChatFolderRecord.FolderType.ALL) {
+      mainToolbarViewModel.markAllMessagesRead();
+    } else {
+      viewModel.markChatFolderRead(chatFolder);
+    }
+  }
+
+  @Override
+  public void onFolderSettings() {
+    startActivity(AppSettingsActivity.chatFolders(requireContext()));
+  }
+
+  @Override
+  public void onFolderSettingsClick() {
+    startActivity(AppSettingsActivity.chatFolders(requireContext()));
+  }
+
+  private void onSearchOpen() {
+    chatListBackHandler.setEnabled(true);
+  }
+
+  private void onSearchClose() {
+    if (list != null) {
+      setAdapter(defaultAdapter);
+    }
+
+    chatListBackHandler.setEnabled(false);
+  }
+
+  private void onSearchQueryUpdated(@NonNull String query) {
+    String trimmed = query.trim();
+
+    contactSearchMediator.onFilterChanged(trimmed);
+
+    if (!trimmed.isEmpty()) {
+      if (activeAdapter != searchAdapter && list != null) {
+        setAdapter(searchAdapter);
+      }
+    } else {
+      if (activeAdapter != defaultAdapter) {
+        if (list != null) {
+          setAdapter(defaultAdapter);
         }
       }
-    }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR, threadId);
+    }
   }
 
   private class ArchiveListenerCallback extends ItemTouchHelper.SimpleCallback {
 
-    ArchiveListenerCallback() {
-      super(0, ItemTouchHelper.RIGHT);
+    private static final long SWIPE_ANIMATION_DURATION = 175;
+
+    private static final float MIN_ICON_SCALE = 0.85f;
+    private static final float MAX_ICON_SCALE = 1f;
+
+    private final int archiveColorStart;
+    private final int archiveColorEnd;
+
+    private final float ESCAPE_VELOCITY    = ViewUtil.dpToPx(1000);
+    private final float VELOCITY_THRESHOLD = ViewUtil.dpToPx(1000);
+
+    private WeakReference<RecyclerView.ViewHolder> lastTouched;
+
+    ArchiveListenerCallback(@ColorInt int archiveColorStart, @ColorInt int archiveColorEnd) {
+      super(0, ItemTouchHelper.END);
+      this.archiveColorStart = archiveColorStart;
+      this.archiveColorEnd   = archiveColorEnd;
     }
 
     @Override
@@ -1064,26 +1577,58 @@ public class ConversationListFragment extends MainFragment implements ActionMode
     }
 
     @Override
+    public float getSwipeEscapeVelocity(float defaultValue) {
+      return Math.min(ESCAPE_VELOCITY, VELOCITY_THRESHOLD);
+    }
+
+    @Override
+    public float getSwipeVelocityThreshold(float defaultValue) {
+      return VELOCITY_THRESHOLD;
+    }
+
+    @Override
     public int getSwipeDirs(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
-      if (viewHolder.itemView instanceof ConversationListItemAction      ||
+      if (viewHolder.itemView instanceof ConversationListItemAction ||
           viewHolder instanceof ConversationListAdapter.HeaderViewHolder ||
-          actionMode != null                                             ||
+          viewHolder instanceof ClearFilterViewHolder ||
+          viewHolder instanceof ConversationListAdapter.EmptyFolderViewHolder ||
+          mainToolbarViewModel.isInActionMode() ||
+          viewHolder.itemView.isSelected() ||
           activeAdapter == searchAdapter)
       {
         return 0;
       }
 
+      lastTouched = new WeakReference<>(viewHolder);
+
       return super.getSwipeDirs(recyclerView, viewHolder);
     }
 
-    @SuppressLint("StaticFieldLeak")
     @Override
     public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int direction) {
-      if (viewHolder.itemView instanceof ConversationListItemInboxZero) return;
-      final long threadId    = ((ConversationListItem)viewHolder.itemView).getThreadId();
-      final int  unreadCount = ((ConversationListItem)viewHolder.itemView).getUnreadCount();
+      if (lastTouched != null) {
+        Log.w(TAG, "Falling back to slower onSwiped() event.");
+        onTrueSwipe(viewHolder);
+        lastTouched = null;
+      }
+    }
 
-      onItemSwiped(threadId, unreadCount);
+    @Override
+    public long getAnimationDuration(@NonNull RecyclerView recyclerView, int animationType, float animateDx, float animateDy) {
+      if (animationType == ItemTouchHelper.ANIMATION_TYPE_SWIPE_SUCCESS && lastTouched != null && lastTouched.get() != null) {
+        onTrueSwipe(lastTouched.get());
+        lastTouched = null;
+      } else if (animationType == ItemTouchHelper.ANIMATION_TYPE_SWIPE_CANCEL) {
+        lastTouched = null;
+      }
+
+      return SWIPE_ANIMATION_DURATION;
+    }
+
+    private void onTrueSwipe(RecyclerView.ViewHolder viewHolder) {
+      ThreadRecord thread = ((ConversationListItem) viewHolder.itemView).getThread();
+
+      onItemSwiped(thread.getThreadId(), thread.getUnreadCount(), thread.getUnreadSelfMentionsCount());
     }
 
     @Override
@@ -1092,52 +1637,186 @@ public class ConversationListFragment extends MainFragment implements ActionMode
                             float dX, float dY, int actionState,
                             boolean isCurrentlyActive)
     {
-      if (viewHolder.itemView instanceof ConversationListItemInboxZero) return;
+      float absoluteDx = Math.abs(dX);
+
       if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE) {
-        View  itemView = viewHolder.itemView;
-        float alpha    = 1.0f - Math.abs(dX) / (float) viewHolder.itemView.getWidth();
+        Resources resources       = getResources();
+        View      itemView        = viewHolder.itemView;
+        float     percentDx       = absoluteDx / viewHolder.itemView.getWidth();
+        int       color           = ArgbEvaluatorCompat.getInstance().evaluate(Math.min(1f, percentDx * (1 / 0.25f)), archiveColorStart, archiveColorEnd);
+        float     scaleStartPoint = DimensionUnit.DP.toPixels(48f);
+        float     scaleEndPoint   = DimensionUnit.DP.toPixels(96f);
 
-        if (dX > 0) {
-          Resources resources = getResources();
+        float scale;
+        if (absoluteDx < scaleStartPoint) {
+          scale = MIN_ICON_SCALE;
+        } else if (absoluteDx > scaleEndPoint) {
+          scale = MAX_ICON_SCALE;
+        } else {
+          scale = Math.min(MAX_ICON_SCALE, MIN_ICON_SCALE + ((absoluteDx - scaleStartPoint) / (scaleEndPoint - scaleStartPoint)) * (MAX_ICON_SCALE - MIN_ICON_SCALE));
+        }
 
+        if (absoluteDx > 0) {
           if (archiveDrawable == null) {
-            archiveDrawable = ResourcesCompat.getDrawable(resources, getArchiveIconRes(), requireActivity().getTheme());
-            Objects.requireNonNull(archiveDrawable).setBounds(0, 0, archiveDrawable.getIntrinsicWidth(), archiveDrawable.getIntrinsicHeight());
+            archiveDrawable = Objects.requireNonNull(AppCompatResources.getDrawable(requireContext(), getArchiveIconRes()));
+            archiveDrawable.setColorFilter(new SimpleColorFilter(ContextCompat.getColor(requireContext(), R.color.signal_colorOnPrimary)));
+            archiveDrawable.setBounds(0, 0, archiveDrawable.getIntrinsicWidth(), archiveDrawable.getIntrinsicHeight());
           }
 
           canvas.save();
-          canvas.clipRect(itemView.getLeft(), itemView.getTop(), dX, itemView.getBottom());
+          canvas.clipRect(itemView.getLeft(), itemView.getTop(), itemView.getRight(), itemView.getBottom());
 
-          canvas.drawColor(alpha > 0 ? resources.getColor(R.color.green_500) : Color.WHITE);
+          canvas.drawColor(color);
 
-          canvas.translate(itemView.getLeft() + resources.getDimension(R.dimen.conversation_list_fragment_archive_padding),
-                           itemView.getTop() + (itemView.getBottom() - itemView.getTop() - archiveDrawable.getIntrinsicHeight()) / 2f);
+          float gutter = resources.getDimension(R.dimen.dsl_settings_gutter);
+          float extra  = resources.getDimension(R.dimen.conversation_list_fragment_archive_padding);
+
+          if (ViewUtil.isLtr(requireContext())) {
+            canvas.translate(itemView.getLeft() + gutter + extra,
+                             itemView.getTop() + (itemView.getBottom() - itemView.getTop() - archiveDrawable.getIntrinsicHeight()) / 2f);
+          } else {
+            canvas.translate(itemView.getRight() - gutter - extra - archiveDrawable.getIntrinsicWidth(),
+                             itemView.getTop() + (itemView.getBottom() - itemView.getTop() - archiveDrawable.getIntrinsicHeight()) / 2f);
+          }
+
+          canvas.scale(scale, scale, archiveDrawable.getIntrinsicWidth() / 2f, archiveDrawable.getIntrinsicHeight() / 2f);
 
           archiveDrawable.draw(canvas);
           canvas.restore();
+
+          ViewCompat.setElevation(viewHolder.itemView, DimensionUnit.DP.toPixels(4f));
+        } else if (absoluteDx == 0) {
+          ViewCompat.setElevation(viewHolder.itemView, DimensionUnit.DP.toPixels(0f));
         }
 
-        viewHolder.itemView.setAlpha(alpha);
         viewHolder.itemView.setTranslationX(dX);
       } else {
         super.onChildDraw(canvas, recyclerView, viewHolder, dX, dY, actionState, isCurrentlyActive);
       }
     }
-  }
 
-  private class ScrollListener extends RecyclerView.OnScrollListener {
     @Override
-    public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-      if (recyclerView.canScrollVertically(-1)) {
-        if (toolbarShadow.getVisibility() != View.VISIBLE) {
-          ViewUtil.fadeIn(toolbarShadow, 250);
-        }
+    public void clearView(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
+      super.clearView(recyclerView, viewHolder);
+
+      if (itemAnimator == null) {
+        return;
+      }
+
+      ViewCompat.setElevation(viewHolder.itemView, 0);
+      lastTouched = null;
+
+      View view = getView();
+      if (view != null) {
+        itemAnimator.postDisable(view.getHandler());
       } else {
-        if (toolbarShadow.getVisibility() != View.GONE) {
-          ViewUtil.fadeOut(toolbarShadow, 250);
-        }
+        itemAnimator.disable();
       }
     }
+  }
+
+  private final class VoiceNotePlayerViewListener implements VoiceNotePlayerView.Listener {
+
+    @Override
+    public void onCloseRequested(@NonNull Uri uri) {
+      if (voiceNotePlayerViewStub.resolved()) {
+        mediaControllerOwner.getVoiceNoteMediaController().stopPlaybackAndReset(uri);
+      }
+    }
+
+    @Override
+    public void onSpeedChangeRequested(@NonNull Uri uri, float speed) {
+      mediaControllerOwner.getVoiceNoteMediaController().setPlaybackSpeed(uri, speed);
+    }
+
+    @Override
+    public void onPlay(@NonNull Uri uri, long messageId, double position) {
+      mediaControllerOwner.getVoiceNoteMediaController().startSinglePlayback(uri, messageId, position);
+    }
+
+    @Override
+    public void onPause(@NonNull Uri uri) {
+      mediaControllerOwner.getVoiceNoteMediaController().pausePlayback(uri);
+    }
+
+    @Override
+    public void onNavigateToMessage(long threadId, @NonNull RecipientId threadRecipientId, @NonNull RecipientId senderId, long messageSentAt, long messagePositionInThread) {
+      MainNavigator.get(requireActivity()).goToConversation(threadRecipientId, threadId, ThreadTable.DistributionTypes.DEFAULT, (int) messagePositionInThread);
+    }
+  }
+
+  private class ContactSearchClickCallbacks implements ConversationListSearchAdapter.ConversationListSearchClickCallbacks {
+
+    private final ContactSearchAdapter.ClickCallbacks delegate;
+
+    private ContactSearchClickCallbacks(@NonNull ContactSearchAdapter.ClickCallbacks delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public void onThreadClicked(@NonNull View view, @NonNull ContactSearchData.Thread thread, boolean isSelected) {
+      onConversationClicked(thread.getThreadRecord());
+    }
+
+    @Override
+    public void onMessageClicked(@NonNull View view, @NonNull ContactSearchData.Message thread, boolean isSelected) {
+      ConversationListFragment.this.onMessageClicked(thread.getMessageResult());
+    }
+
+    @Override
+    public void onGroupWithMembersClicked(@NonNull View view, @NonNull ContactSearchData.GroupWithMembers groupWithMembers, boolean isSelected) {
+      onContactClicked(Recipient.resolved(groupWithMembers.getGroupRecord().getRecipientId()));
+    }
+
+    @Override
+    public void onClearFilterClicked() {
+      onClearFilterClick();
+    }
+
+    @Override
+    public void onStoryClicked(@NonNull View view, @NonNull ContactSearchData.Story story, boolean isSelected) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void onKnownRecipientClicked(@NonNull View view, @NonNull ContactSearchData.KnownRecipient knownRecipient, boolean isSelected) {
+      onContactClicked(knownRecipient.getRecipient());
+    }
+
+    @Override
+    public void onExpandClicked(@NonNull ContactSearchData.Expand expand) {
+      delegate.onExpandClicked(expand);
+    }
+
+    @Override
+    public void onUnknownRecipientClicked(@NonNull View view, @NonNull ContactSearchData.UnknownRecipient unknownRecipient, boolean isSelected) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void onChatTypeClicked(@NonNull View view, @NonNull ContactSearchData.ChatTypeRow chatTypeRow, boolean isSelected) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
+  private class ChatListBackHandler extends OnBackPressedCallback {
+
+    public ChatListBackHandler(boolean enabled) {
+      super(enabled);
+    }
+
+    @Override
+    public void handleOnBackPressed() {
+      closeSearchIfOpen();
+    }
+  }
+
+  public interface Callback extends Material3OnScrollHelperBinder {
+    void updateProxyStatus(@NonNull WebSocketConnectionState state);
+
+    void onMultiSelectStarted();
+
+    void onMultiSelectFinished();
   }
 }
 

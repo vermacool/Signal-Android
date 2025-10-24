@@ -1,6 +1,5 @@
 package org.thoughtcrime.securesms.contacts;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -8,14 +7,16 @@ import android.content.Intent;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.MessageDatabase;
-import org.thoughtcrime.securesms.database.ThreadDatabase;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
+import org.thoughtcrime.securesms.database.MessageTable;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.ThreadTable;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.notifications.MarkReadReceiver;
-import org.thoughtcrime.securesms.util.TextSecurePreferences;
-import org.thoughtcrime.securesms.util.concurrent.SimpleTask;
+import org.signal.core.util.concurrent.SimpleTask;
 
 import java.util.List;
 
@@ -38,32 +39,31 @@ public class TurnOffContactJoinedNotificationsActivity extends AppCompatActivity
   protected void onResume() {
     super.onResume();
 
-    new AlertDialog.Builder(this)
-                   .setMessage(R.string.TurnOffContactJoinedNotificationsActivity__turn_off_contact_joined_signal)
-                   .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                     handlePositiveAction(dialog);
-                   })
-                   .setNegativeButton(android.R.string.cancel, ((dialog, which) -> {
-                     dialog.dismiss();
-                     finish();
-                   }))
-                   .show();
+    new MaterialAlertDialogBuilder(this)
+        .setMessage(R.string.TurnOffContactJoinedNotificationsActivity__turn_off_contact_joined_signal)
+        .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+          handlePositiveAction(dialog);
+        })
+        .setNegativeButton(android.R.string.cancel, ((dialog, which) -> {
+          dialog.dismiss();
+        }))
+        .setOnDismissListener(dialog -> finish())
+        .show();
   }
 
   private void handlePositiveAction(@NonNull DialogInterface dialog) {
     SimpleTask.run(getLifecycle(), () -> {
-      ThreadDatabase threadDatabase = DatabaseFactory.getThreadDatabase(this);
+      ThreadTable threadTable = SignalDatabase.threads();
 
-      List<MessageDatabase.MarkedMessageInfo> marked = threadDatabase.setRead(getIntent().getLongExtra(EXTRA_THREAD_ID, -1), false);
-      MarkReadReceiver.process(this, marked);
+      List<MessageTable.MarkedMessageInfo> marked = threadTable.setRead(getIntent().getLongExtra(EXTRA_THREAD_ID, -1));
+      MarkReadReceiver.process(marked);
 
-      TextSecurePreferences.setNewContactsNotificationEnabled(this, false);
-      ApplicationDependencies.getMessageNotifier().updateNotification(this);
+      SignalStore.settings().setNotifyWhenContactJoinsSignal(false);
+      AppDependencies.getMessageNotifier().updateNotification(this);
 
       return null;
     }, unused -> {
       dialog.dismiss();
-      finish();
     });
   }
 }

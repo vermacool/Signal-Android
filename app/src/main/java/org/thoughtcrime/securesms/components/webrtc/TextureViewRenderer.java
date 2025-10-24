@@ -122,24 +122,8 @@ public class TextureViewRenderer extends TextureView implements TextureView.Surf
     }
   }
 
-  public void addFrameListener(@NonNull EglRenderer.FrameListener listener, float scale, @NonNull RendererCommon.GlDrawer drawerParam) {
-    eglRenderer.addFrameListener(listener, scale, drawerParam);
-  }
-
-  public void addFrameListener(@NonNull EglRenderer.FrameListener listener, float scale) {
-    eglRenderer.addFrameListener(listener, scale);
-  }
-
   public void removeFrameListener(@NonNull EglRenderer.FrameListener listener) {
     eglRenderer.removeFrameListener(listener);
-  }
-
-  public void setEnableHardwareScaler(boolean enabled) {
-    ThreadUtils.checkIsOnMainThread();
-
-    enableFixedSize = enabled;
-
-    updateSurfaceSize();
   }
 
   public void setMirror(boolean mirror) {
@@ -164,18 +148,6 @@ public class TextureViewRenderer extends TextureView implements TextureView.Surf
     requestLayout();
   }
 
-  public void setFpsReduction(float fps) {
-    eglRenderer.setFpsReduction(fps);
-  }
-
-  public void disableFpsReduction() {
-    eglRenderer.disableFpsReduction();
-  }
-
-  public void pauseVideo() {
-    eglRenderer.pauseVideo();
-  }
-
   @Override
   protected void onMeasure(int widthSpec, int heightSpec) {
     ThreadUtils.checkIsOnMainThread();
@@ -186,8 +158,6 @@ public class TextureViewRenderer extends TextureView implements TextureView.Surf
     Point size = videoLayoutMeasure.measure(widthSpec, heightSpec, this.rotatedFrameWidth, this.rotatedFrameHeight);
 
     setMeasuredDimension(size.x, size.y);
-
-    Log.d(TAG, "onMeasure(). New size: " + size.x + "x" + size.y);
 
     if (attachedVideoSink != null) {
       attachedVideoSink.putRequestingSize(this, size);

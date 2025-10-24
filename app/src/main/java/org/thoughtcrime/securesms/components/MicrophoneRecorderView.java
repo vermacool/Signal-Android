@@ -3,6 +3,7 @@ package org.thoughtcrime.securesms.components;
 import android.Manifest;
 import android.content.Context;
 import android.graphics.PorterDuff;
+import android.media.AudioManager;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
@@ -19,10 +20,12 @@ import android.widget.ImageView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.view.ViewCompat;
+import androidx.core.content.ContextCompat;
 
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.audio.AudioRecordingHandler;
 import org.thoughtcrime.securesms.permissions.Permissions;
+import org.thoughtcrime.securesms.util.ViewUtil;
 
 public final class MicrophoneRecorderView extends FrameLayout implements View.OnTouchListener {
 
@@ -34,17 +37,21 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
 
   public static final int ANIMATION_DURATION = 200;
 
-  private           FloatingRecordButton floatingRecordButton;
-  private           LockDropTarget       lockDropTarget;
-  private @Nullable Listener             listener;
-  private @NonNull  State                state = State.NOT_RUNNING;
+  private           FloatingRecordButton   floatingRecordButton;
+  private           LockDropTarget        lockDropTarget;
+  private @Nullable AudioRecordingHandler handler;
+  private @NonNull  State                 state = State.NOT_RUNNING;
+
+  private final AudioManager audioManager;
 
   public MicrophoneRecorderView(Context context) {
     super(context);
+    this.audioManager = ContextCompat.getSystemService(context, AudioManager.class);
   }
 
   public MicrophoneRecorderView(Context context, AttributeSet attrs) {
     super(context, attrs);
+    this.audioManager = ContextCompat.getSystemService(context, AudioManager.class);
   }
 
   @Override
@@ -58,12 +65,25 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
     recordButton.setOnTouchListener(this);
   }
 
-  public void cancelAction() {
+  public void cancelAction(boolean byUser) {
     if (state != State.NOT_RUNNING) {
       state = State.NOT_RUNNING;
       hideUi();
 
-      if (listener != null) listener.onRecordCanceled();
+      if (handler != null) {
+        handler.onRecordCanceled(byUser);
+      }
+    }
+  }
+
+  public void saveAction() {
+    if (state != State.NOT_RUNNING) {
+      state = State.NOT_RUNNING;
+      hideUi();
+
+      if (handler != null) {
+        handler.onRecordSaved();
+      }
     }
   }
 
@@ -76,7 +96,7 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
       state = State.RUNNING_LOCKED;
       hideUi();
 
-      if (listener != null) listener.onRecordLocked();
+      if (handler != null) handler.onRecordLocked();
     }
   }
 
@@ -85,7 +105,7 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
       state = State.NOT_RUNNING;
       hideUi();
 
-      if (listener != null) listener.onRecordReleased();
+      if (handler != null) handler.onRecordReleased();
     }
   }
 
@@ -96,15 +116,21 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
 
   @Override
   public boolean onTouch(View v, final MotionEvent event) {
+    boolean isMicPossiblyInUse = false;
+    if (audioManager != null) {
+      isMicPossiblyInUse = audioManager.getMode() == AudioManager.MODE_IN_COMMUNICATION || audioManager.getMode() == AudioManager.MODE_IN_CALL;
+    }
     switch (event.getAction()) {
       case MotionEvent.ACTION_DOWN:
         if (!Permissions.hasAll(getContext(), Manifest.permission.RECORD_AUDIO)) {
-          if (listener != null) listener.onRecordPermissionRequired();
-        } else {
+          if (handler != null) handler.onRecordPermissionRequired();
+        } else if (isMicPossiblyInUse) {
+          if (handler != null) handler.onRecorderAlreadyInUse();
+        } else if (state == State.NOT_RUNNING) {
           state = State.RUNNING_HELD;
           floatingRecordButton.display(event.getX(), event.getY());
           lockDropTarget.display();
-          if (listener != null) listener.onRecordPressed();
+          if (handler != null) handler.onRecordPressed();
         }
         break;
       case MotionEvent.ACTION_CANCEL:
@@ -112,13 +138,13 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
         if (this.state == State.RUNNING_HELD) {
           state = State.NOT_RUNNING;
           hideUi();
-          if (listener != null) listener.onRecordReleased();
+          if (handler != null) handler.onRecordReleased();
         }
         break;
       case MotionEvent.ACTION_MOVE:
         if (this.state == State.RUNNING_HELD) {
           this.floatingRecordButton.moveTo(event.getX(), event.getY());
-          if (listener != null) listener.onRecordMoved(floatingRecordButton.lastOffsetX, event.getRawX());
+          if (handler != null) handler.onRecordMoved(floatingRecordButton.lastOffsetX, event.getRawX());
 
           int dimensionPixelSize = getResources().getDimensionPixelSize(R.dimen.recording_voice_lock_target);
           if (floatingRecordButton.lastOffsetY <= dimensionPixelSize) {
@@ -131,17 +157,8 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
     return false;
   }
 
-  public void setListener(@Nullable Listener listener) {
-    this.listener = listener;
-  }
-
-  public interface Listener {
-    void onRecordPressed();
-    void onRecordReleased();
-    void onRecordCanceled();
-    void onRecordLocked();
-    void onRecordMoved(float offsetX, float absoluteX);
-    void onRecordPermissionRequired();
+  public void setHandler(@Nullable AudioRecordingHandler handler) {
+    this.handler = handler;
   }
 
   private static class FloatingRecordButton {
@@ -224,8 +241,8 @@ public final class MicrophoneRecorderView extends FrameLayout implements View.On
     }
 
     private float getXOffset(float x) {
-      return ViewCompat.getLayoutDirection(recordButtonFab) == ViewCompat.LAYOUT_DIRECTION_LTR ?
-          -Math.max(0, this.startPositionX - x) : Math.max(0, x - this.startPositionX);
+      return ViewUtil.isLtr(recordButtonFab) ? -Math.max(0, this.startPositionX - x)
+                                             : Math.max(0, x - this.startPositionX);
     }
 
     private float getYOffset(float y) {

@@ -11,10 +11,10 @@ import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.ApplicationContext;
-import org.thoughtcrime.securesms.database.AttachmentDatabase;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.MessageDatabase;
+import org.thoughtcrime.securesms.database.AttachmentTable;
+import org.thoughtcrime.securesms.database.MessageTable;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.service.TimedEventManager;
 
 /**
@@ -24,14 +24,14 @@ public class ViewOnceMessageManager extends TimedEventManager<ViewOnceExpiration
 
   private static final String TAG = Log.tag(ViewOnceMessageManager.class);
 
-  private final MessageDatabase    mmsDatabase;
-  private final AttachmentDatabase attachmentDatabase;
+  private final MessageTable    mmsDatabase;
+  private final AttachmentTable attachmentDatabase;
 
   public ViewOnceMessageManager(@NonNull Application application) {
     super(application, "RevealableMessageManager");
 
-    this.mmsDatabase        = DatabaseFactory.getMmsDatabase(application);
-    this.attachmentDatabase = DatabaseFactory.getAttachmentDatabase(application);
+    this.mmsDatabase        = SignalDatabase.messages();
+    this.attachmentDatabase = SignalDatabase.attachments();
     
     scheduleIfNecessary();
   }
@@ -68,7 +68,7 @@ public class ViewOnceMessageManager extends TimedEventManager<ViewOnceExpiration
 
   @AnyThread
   @Override
-  protected void scheduleAlarm(@NonNull Application application, long delay) {
+  protected void scheduleAlarm(@NonNull Application application, ViewOnceExpirationInfo event, long delay) {
     setAlarm(application, delay, ViewOnceAlarm.class);
   }
 
@@ -79,7 +79,7 @@ public class ViewOnceMessageManager extends TimedEventManager<ViewOnceExpiration
     @Override
     public void onReceive(Context context, Intent intent) {
       Log.d(TAG, "onReceive()");
-      ApplicationContext.getInstance(context).getViewOnceMessageManager().scheduleIfNecessary();
+      AppDependencies.getViewOnceMessageManager().scheduleIfNecessary();
     }
   }
 }

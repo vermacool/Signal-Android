@@ -1,7 +1,6 @@
 package org.thoughtcrime.securesms.stickers;
 
 import android.app.Application;
-import android.database.ContentObserver;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
@@ -10,9 +9,12 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 
-import org.thoughtcrime.securesms.database.DatabaseContentProviders;
+import org.thoughtcrime.securesms.database.DatabaseObserver;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.stickers.StickerPackPreviewRepository.StickerManifestResult;
-import org.whispersystems.libsignal.util.guava.Optional;
+
+import java.util.Optional;
+
 
 final class StickerPackPreviewViewModel extends ViewModel {
 
@@ -20,29 +22,26 @@ final class StickerPackPreviewViewModel extends ViewModel {
   private final StickerPackPreviewRepository                     previewRepository;
   private final StickerManagementRepository                      managementRepository;
   private final MutableLiveData<Optional<StickerManifestResult>> stickerManifest;
-  private final ContentObserver                                  packObserver;
+  private final DatabaseObserver.Observer                        packObserver;
 
   private String packId;
   private String packKey;
 
   private StickerPackPreviewViewModel(@NonNull Application application,
                                       @NonNull StickerPackPreviewRepository previewRepository,
-                                      @NonNull StickerManagementRepository  managementRepository)
+                                      @NonNull StickerManagementRepository managementRepository)
   {
     this.application          = application;
     this.previewRepository    = previewRepository;
     this.managementRepository = managementRepository;
     this.stickerManifest      = new MutableLiveData<>();
-    this.packObserver         = new ContentObserver(null) {
-      @Override
-      public void onChange(boolean selfChange) {
-        if (!TextUtils.isEmpty(packId) && !TextUtils.isEmpty(packKey)) {
-          previewRepository.getStickerManifest(packId, packKey, stickerManifest::postValue);
-        }
+    this.packObserver         = () -> {
+      if (!TextUtils.isEmpty(packId) && !TextUtils.isEmpty(packKey)) {
+        previewRepository.getStickerManifest(packId, packKey, stickerManifest::postValue);
       }
     };
 
-    application.getContentResolver().registerContentObserver(DatabaseContentProviders.StickerPack.CONTENT_URI, true, packObserver);
+    AppDependencies.getDatabaseObserver().registerStickerPackObserver(packObserver);
   }
 
   LiveData<Optional<StickerManifestResult>> getStickerManifest(@NonNull String packId, @NonNull String packKey) {
@@ -55,16 +54,16 @@ final class StickerPackPreviewViewModel extends ViewModel {
   }
 
   void onInstallClicked() {
-    managementRepository.installStickerPack(packId, packKey, true);
+    managementRepository.installStickerPackAsync(packId, packKey, true);
   }
 
   void onRemoveClicked() {
-    managementRepository.uninstallStickerPack(packId, packKey);
+    managementRepository.uninstallStickerPackAsync(packId, packKey);
   }
 
   @Override
   protected void onCleared() {
-    application.getContentResolver().unregisterContentObserver(packObserver);
+    AppDependencies.getDatabaseObserver().unregisterObserver(packObserver);
   }
 
   static class Factory extends ViewModelProvider.NewInstanceFactory {

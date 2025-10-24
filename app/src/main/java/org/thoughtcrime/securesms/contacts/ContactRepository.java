@@ -1,22 +1,19 @@
 package org.thoughtcrime.securesms.contacts;
 
-import android.content.Context;
 import android.database.Cursor;
 import android.database.CursorWrapper;
-import android.database.MatrixCursor;
-import android.database.MergeCursor;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.WorkerThread;
 
-import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.RecipientDatabase;
-import org.thoughtcrime.securesms.phonenumbers.PhoneNumberFormatter;
-import org.thoughtcrime.securesms.recipients.Recipient;
+import org.signal.core.util.CursorUtil;
+import org.signal.libsignal.protocol.util.Pair;
+import org.thoughtcrime.securesms.contacts.paged.ContactSearchSortOrder;
+import org.thoughtcrime.securesms.database.RecipientTable;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.util.SignalE164Util;
 import org.thoughtcrime.securesms.util.Util;
-import org.whispersystems.libsignal.util.Pair;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,101 +24,99 @@ import java.util.Map;
  * Repository for all contacts. Allows you to filter them via queries.
  *
  * Currently this is implemented to return cursors. This is to ease the migration between this class
- * and the previous way we'd query contacts: {@link ContactsDatabase}. It's much easier in the
- * short-term to mock the cursor interface rather than try to switch everything over to models.
+ * and the previous way we'd query contacts. It's much easier in the short-term to mock the cursor
+ * interface rather than try to switch everything over to models.
  */
 public class ContactRepository {
 
-  private final RecipientDatabase recipientDatabase;
-  private final String            noteToSelfTitle;
-  private final Context           context;
+  private final RecipientTable recipientTable;
+  private final String         noteToSelfTitle;
 
   public static final String ID_COLUMN           = "id";
-         static final String NAME_COLUMN         = "name";
+  public static final String NAME_COLUMN         = "name";
          static final String NUMBER_COLUMN       = "number";
          static final String NUMBER_TYPE_COLUMN  = "number_type";
          static final String LABEL_COLUMN        = "label";
          static final String CONTACT_TYPE_COLUMN = "contact_type";
+         static final String ABOUT_COLUMN        = "about";
 
   static final int NORMAL_TYPE       = 0;
   static final int PUSH_TYPE         = 1;
-  static final int NEW_PHONE_TYPE    = 2;
-  static final int NEW_USERNAME_TYPE = 3;
-  static final int RECENT_TYPE       = 4;
-  static final int DIVIDER_TYPE      = 5;
 
   /** Maps the recipient results to the legacy contact column names */
   private static final List<Pair<String, ValueMapper>> SEARCH_CURSOR_MAPPERS = new ArrayList<Pair<String, ValueMapper>>() {{
-    add(new Pair<>(ID_COLUMN, cursor -> cursor.getLong(cursor.getColumnIndexOrThrow(RecipientDatabase.ID))));
+    add(new Pair<>(ID_COLUMN, cursor -> CursorUtil.requireLong(cursor, RecipientTable.ID)));
 
     add(new Pair<>(NAME_COLUMN, cursor -> {
-      String system  = cursor.getString(cursor.getColumnIndexOrThrow(RecipientDatabase.SYSTEM_DISPLAY_NAME));
-      String profile = cursor.getString(cursor.getColumnIndexOrThrow(RecipientDatabase.SEARCH_PROFILE_NAME));
+      String system  = CursorUtil.requireString(cursor, RecipientTable.SYSTEM_JOINED_NAME);
+      String profile = CursorUtil.requireString(cursor, RecipientTable.SEARCH_PROFILE_NAME);
 
       return Util.getFirstNonEmpty(system, profile);
     }));
 
     add(new Pair<>(NUMBER_COLUMN, cursor -> {
-      String phone = cursor.getString(cursor.getColumnIndexOrThrow(RecipientDatabase.PHONE));
-      String email = cursor.getString(cursor.getColumnIndexOrThrow(RecipientDatabase.EMAIL));
+      String phone = CursorUtil.requireString(cursor, RecipientTable.E164);
+      String email = CursorUtil.requireString(cursor, RecipientTable.EMAIL);
 
       if (phone != null) {
-        phone = PhoneNumberFormatter.prettyPrint(phone);
+        phone = SignalE164Util.prettyPrint(phone);
       }
 
       return Util.getFirstNonEmpty(phone, email);
     }));
 
-    add(new Pair<>(NUMBER_TYPE_COLUMN, cursor -> cursor.getInt(cursor.getColumnIndexOrThrow(RecipientDatabase.SYSTEM_PHONE_TYPE))));
+    add(new Pair<>(NUMBER_TYPE_COLUMN, cursor -> CursorUtil.requireInt(cursor, RecipientTable.SYSTEM_PHONE_TYPE)));
 
-    add(new Pair<>(LABEL_COLUMN, cursor -> cursor.getString(cursor.getColumnIndexOrThrow(RecipientDatabase.SYSTEM_PHONE_LABEL))));
+    add(new Pair<>(LABEL_COLUMN, cursor -> CursorUtil.requireString(cursor, RecipientTable.SYSTEM_PHONE_LABEL)));
 
     add(new Pair<>(CONTACT_TYPE_COLUMN, cursor -> {
-      int registered = cursor.getInt(cursor.getColumnIndexOrThrow(RecipientDatabase.REGISTERED));
-      return registered == RecipientDatabase.RegisteredState.REGISTERED.getId() ? PUSH_TYPE : NORMAL_TYPE;
+      int registered = CursorUtil.requireInt(cursor, RecipientTable.REGISTERED);
+      return registered == RecipientTable.RegisteredState.REGISTERED.getId() ? PUSH_TYPE : NORMAL_TYPE;
+    }));
+
+    add(new Pair<>(ABOUT_COLUMN, cursor -> {
+      String aboutEmoji = CursorUtil.requireString(cursor, RecipientTable.ABOUT_EMOJI);
+      String about      = CursorUtil.requireString(cursor, RecipientTable.ABOUT);
+
+      if (!Util.isEmpty(aboutEmoji)) {
+        if (!Util.isEmpty(about)) {
+          return aboutEmoji + " " + about;
+        } else {
+          return aboutEmoji;
+        }
+      } else if (!Util.isEmpty(about)) {
+        return about;
+      } else {
+        return "";
+      }
     }));
   }};
 
-  public ContactRepository(@NonNull Context context) {
-    this.recipientDatabase = DatabaseFactory.getRecipientDatabase(context);
-    this.noteToSelfTitle   = context.getString(R.string.note_to_self);
-    this.context           = context.getApplicationContext();
+  public ContactRepository(@NonNull String noteToSelfTitle) {
+    this.noteToSelfTitle = noteToSelfTitle;
+    this.recipientTable  = SignalDatabase.recipients();
   }
 
   @WorkerThread
-  public Cursor querySignalContacts(@NonNull String query) {
-    return querySignalContacts(query, true);
+  public @NonNull Cursor querySignalContacts(@NonNull String query) {
+    return querySignalContacts(new RecipientTable.ContactSearchQuery(query, new RecipientTable.IncludeSelfMode.IncludeWithRemap(noteToSelfTitle), ContactSearchSortOrder.NATURAL));
   }
 
   @WorkerThread
-  public Cursor querySignalContacts(@NonNull String query, boolean includeSelf) {
-    Cursor cursor =  TextUtils.isEmpty(query) ? recipientDatabase.getSignalContacts(includeSelf)
-                                              : recipientDatabase.querySignalContacts(query, includeSelf);
-
-    if (includeSelf && noteToSelfTitle.toLowerCase().contains(query.toLowerCase())) {
-      Recipient self        = Recipient.self();
-      boolean   nameMatch   = self.getDisplayName(context).toLowerCase().contains(query.toLowerCase());
-      boolean   numberMatch = self.getE164().isPresent() && self.requireE164().contains(query);
-      boolean   shouldAdd   = !nameMatch && !numberMatch;
-
-      if (shouldAdd) {
-        MatrixCursor selfCursor = new MatrixCursor(RecipientDatabase.SEARCH_PROJECTION_NAMES);
-        selfCursor.addRow(new Object[]{ self.getId().serialize(), noteToSelfTitle, null, self.getE164().or(""), self.getEmail().orNull(), null, -1, RecipientDatabase.RegisteredState.REGISTERED.getId(), noteToSelfTitle });
-
-        cursor = cursor == null ? selfCursor : new MergeCursor(new Cursor[]{ cursor, selfCursor });
-      }
-    }
+  public @NonNull Cursor querySignalContacts(@NonNull RecipientTable.ContactSearchQuery contactSearchQuery) {
+    Cursor cursor = TextUtils.isEmpty(contactSearchQuery.getQuery()) ? recipientTable.getSignalContacts(contactSearchQuery.getIncludeSelfMode())
+                                                                     : recipientTable.querySignalContacts(contactSearchQuery);
 
     return new SearchCursorWrapper(cursor, SEARCH_CURSOR_MAPPERS);
   }
 
   @WorkerThread
-  public Cursor queryNonSignalContacts(@NonNull String query) {
-    Cursor cursor = TextUtils.isEmpty(query) ? recipientDatabase.getNonSignalContacts()
-                                             : recipientDatabase.queryNonSignalContacts(query);
+  public @NonNull Cursor queryGroupMemberContacts(@NonNull String query) {
+    Cursor cursor = TextUtils.isEmpty(query) ? recipientTable.getGroupMemberContacts()
+                                             : recipientTable.queryGroupMemberContacts(query);
+
     return new SearchCursorWrapper(cursor, SEARCH_CURSOR_MAPPERS);
   }
-
 
   /**
    * This lets us mock the legacy cursor interface while using the new cursor, even though the data

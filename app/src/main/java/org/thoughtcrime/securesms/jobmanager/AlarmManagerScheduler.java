@@ -11,9 +11,10 @@ import androidx.annotation.NonNull;
 
 import com.annimon.stream.Stream;
 
+import org.signal.core.util.PendingIntentFlags;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.BuildConfig;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 
 import java.util.List;
 import java.util.UUID;
@@ -32,7 +33,7 @@ import java.util.UUID;
  */
 public class AlarmManagerScheduler implements Scheduler {
 
-  private static final String TAG = AlarmManagerScheduler.class.getSimpleName();
+  private static final String TAG = Log.tag(AlarmManagerScheduler.class);
 
   private final Application application;
 
@@ -52,7 +53,7 @@ public class AlarmManagerScheduler implements Scheduler {
     Intent       intent       = new Intent(context, RetryReceiver.class);
 
     intent.setAction(BuildConfig.APPLICATION_ID + UUID.randomUUID().toString());
-    alarmManager.set(AlarmManager.RTC_WAKEUP, time, PendingIntent.getBroadcast(context, 0, intent, 0));
+    alarmManager.set(AlarmManager.RTC_WAKEUP, time, PendingIntent.getBroadcast(context, 0, intent, PendingIntentFlags.mutable()));
 
     Log.i(TAG, "Set an alarm to retry a job in " + (time - System.currentTimeMillis()) + " ms.");
   }
@@ -62,7 +63,7 @@ public class AlarmManagerScheduler implements Scheduler {
     @Override
     public void onReceive(Context context, Intent intent) {
       Log.i(TAG, "Received an alarm to retry a job.");
-      ApplicationDependencies.getJobManager().wakeUp();
+      AppDependencies.getJobManager().wakeUp();
     }
   }
 }

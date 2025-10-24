@@ -19,6 +19,7 @@ package org.thoughtcrime.securesms.mms;
 import android.content.Context;
 import android.content.res.Resources.Theme;
 import android.net.Uri;
+import android.os.Build;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
@@ -28,26 +29,29 @@ import org.thoughtcrime.securesms.attachments.Attachment;
 import org.thoughtcrime.securesms.attachments.UriAttachment;
 import org.thoughtcrime.securesms.audio.AudioHash;
 import org.thoughtcrime.securesms.blurhash.BlurHash;
-import org.thoughtcrime.securesms.database.AttachmentDatabase;
+import org.thoughtcrime.securesms.database.AttachmentTable;
 import org.thoughtcrime.securesms.stickers.StickerLocator;
 import org.thoughtcrime.securesms.util.MediaUtil;
 import org.thoughtcrime.securesms.util.Util;
-import org.whispersystems.libsignal.util.guava.Optional;
 
 import java.security.SecureRandom;
+import java.util.Optional;
 
 public abstract class Slide {
 
   protected final Attachment attachment;
-  protected final Context    context;
 
-  public Slide(@NonNull Context context, @NonNull Attachment attachment) {
-    this.context    = context;
+  public Slide(@NonNull Attachment attachment) {
     this.attachment = attachment;
   }
 
   public String getContentType() {
-    return attachment.getContentType();
+    return attachment.contentType;
+  }
+
+  @Nullable
+  public Uri getThumbnailUri() {
+    return attachment.getThumbnailUri();
   }
 
   @Nullable
@@ -55,28 +59,46 @@ public abstract class Slide {
     return attachment.getUri();
   }
 
+  @Nullable
+  public Uri getDisplayUri() {
+    return attachment.getDisplayUri();
+  }
+
+  public @Nullable Uri getPublicUri() {
+    if (Build.VERSION.SDK_INT >= 28) {
+      return attachment.getPublicUri();
+    } else {
+      return attachment.getUri();
+    }
+  }
+
   @NonNull
   public Optional<String> getBody() {
-    return Optional.absent();
+    return Optional.empty();
   }
 
   @NonNull
   public Optional<String> getCaption() {
-    return Optional.fromNullable(attachment.getCaption());
+    return Optional.ofNullable(attachment.caption);
   }
 
   @NonNull
   public Optional<String> getFileName() {
-    return Optional.fromNullable(attachment.getFileName());
+    return Optional.ofNullable(attachment.fileName);
   }
 
   @Nullable
   public String getFastPreflightId() {
-    return attachment.getFastPreflightId();
+    return attachment.fastPreflightId;
+  }
+
+  @Nullable
+  public String getQuoteTargetContentType() {
+    return attachment.quoteTargetContentType;
   }
 
   public long getFileSize() {
-    return attachment.getSize();
+    return attachment.size;
   }
 
   public boolean hasImage() {
@@ -109,7 +131,11 @@ public abstract class Slide {
     return false;
   }
 
-  public @NonNull String getContentDescription() { return ""; }
+  public boolean isVideoGif() {
+    return hasVideo() && attachment.videoGif;
+  }
+
+  public @NonNull String getContentDescription(@NonNull Context context) { return ""; }
 
   public @NonNull Attachment asAttachment() {
     return attachment;
@@ -120,12 +146,13 @@ public abstract class Slide {
   }
 
   public boolean isPendingDownload() {
-    return getTransferState() == AttachmentDatabase.TRANSFER_PROGRESS_FAILED ||
-           getTransferState() == AttachmentDatabase.TRANSFER_PROGRESS_PENDING;
+    return getTransferState() == AttachmentTable.TRANSFER_PROGRESS_FAILED ||
+           getTransferState() == AttachmentTable.TRANSFER_PROGRESS_PENDING ||
+           getTransferState() == AttachmentTable.TRANSFER_RESTORE_OFFLOADED;
   }
 
   public int getTransferState() {
-    return attachment.getTransferState();
+    return attachment.transferState;
   }
 
   public @DrawableRes int getPlaceholderRes(Theme theme) {
@@ -133,11 +160,15 @@ public abstract class Slide {
   }
 
   public @Nullable BlurHash getPlaceholderBlur() {
-    return attachment.getBlurHash();
+    return attachment.blurHash;
   }
 
   public boolean hasPlaceholder() {
     return false;
+  }
+
+  public boolean hasThumbnail() {
+    return attachment.getThumbnailUri() != null;
   }
 
   public boolean hasPlayOverlay() {
@@ -158,9 +189,10 @@ public abstract class Slide {
                                                          @Nullable AudioHash      audioHash,
                                                                    boolean        voiceNote,
                                                                    boolean        borderless,
+                                                                   boolean        gif,
                                                                    boolean        quote)
   {
-    return constructAttachmentFromUri(context, uri, defaultMime, size, width, height, hasThumbnail, fileName, caption, stickerLocator, blurHash, audioHash, voiceNote, borderless, quote, null);
+    return constructAttachmentFromUri(context, uri, defaultMime, size, width, height, hasThumbnail, fileName, caption, stickerLocator, blurHash, audioHash, voiceNote, borderless, gif, quote, null);
   }
 
   protected static Attachment constructAttachmentFromUri(@NonNull  Context        context,
@@ -177,14 +209,15 @@ public abstract class Slide {
                                                          @Nullable AudioHash      audioHash,
                                                                    boolean        voiceNote,
                                                                    boolean        borderless,
+                                                                   boolean        gif,
                                                                    boolean        quote,
-                                                         @Nullable AttachmentDatabase.TransformProperties transformProperties)
+                                                         @Nullable AttachmentTable.TransformProperties transformProperties)
   {
-    String                 resolvedType    = Optional.fromNullable(MediaUtil.getMimeType(context, uri)).or(defaultMime);
+    String                 resolvedType    = Optional.ofNullable(MediaUtil.getMimeType(context, uri)).orElse(defaultMime);
     String                 fastPreflightId = String.valueOf(new SecureRandom().nextLong());
     return new UriAttachment(uri,
                              resolvedType,
-                             AttachmentDatabase.TRANSFER_PROGRESS_STARTED,
+                             AttachmentTable.TRANSFER_PROGRESS_STARTED,
                              size,
                              width,
                              height,
@@ -192,7 +225,9 @@ public abstract class Slide {
                              fastPreflightId,
                              voiceNote,
                              borderless,
+                             gif,
                              quote,
+                             null,
                              caption,
                              stickerLocator,
                              blurHash,
@@ -201,34 +236,7 @@ public abstract class Slide {
   }
 
   public @NonNull Optional<String> getFileType(@NonNull Context context) {
-    Optional<String> fileName = getFileName();
-
-    if (fileName.isPresent()) {
-      String fileType = getFileType(fileName);
-      if (!fileType.isEmpty()) {
-        return Optional.of(fileType);
-      }
-    }
-
-    return Optional.fromNullable(MediaUtil.getExtension(context, getUri()));
-  }
-
-  private static @NonNull String getFileType(Optional<String> fileName) {
-    if (!fileName.isPresent()) return "";
-
-    String[] parts = fileName.get().split("\\.");
-
-    if (parts.length < 2) {
-      return "";
-    }
-
-    String suffix = parts[parts.length - 1];
-
-    if (suffix.length() <= 3) {
-      return suffix;
-    }
-
-    return "";
+    return MediaUtil.getFileType(context, getFileName(), getUri());
   }
 
   @Override

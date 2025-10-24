@@ -1,16 +1,23 @@
 package org.thoughtcrime.securesms.migrations;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.JobManager;
 import org.thoughtcrime.securesms.jobs.MultiDeviceKeysUpdateJob;
+import org.thoughtcrime.securesms.jobs.MultiDeviceStorageSyncRequestJob;
 import org.thoughtcrime.securesms.jobs.StorageSyncJob;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
+import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.util.TextSecurePreferences;
 
+/**
+ * Just runs a storage sync. Useful if you've started syncing a new field to storage service.
+ */
 public class StorageServiceMigrationJob extends MigrationJob {
 
   private static final String TAG = Log.tag(StorageServiceMigrationJob.class);
@@ -37,16 +44,23 @@ public class StorageServiceMigrationJob extends MigrationJob {
 
   @Override
   public void performMigration() {
-    JobManager jobManager = ApplicationDependencies.getJobManager();
+    if (SignalStore.account().getAci() == null) {
+      Log.w(TAG, "Self not yet available.");
+      return;
+    }
 
-    if (TextSecurePreferences.isMultiDevice(context)) {
+    SignalDatabase.recipients().markNeedsSync(Recipient.self().getId());
+
+    JobManager jobManager = AppDependencies.getJobManager();
+
+    if (SignalStore.account().isMultiDevice()) {
       Log.i(TAG, "Multi-device.");
-      jobManager.startChain(new StorageSyncJob())
-                .then(new MultiDeviceKeysUpdateJob())
+      jobManager.startChain(StorageSyncJob.forLocalChange())
+                .then(new MultiDeviceStorageSyncRequestJob())
                 .enqueue();
     } else {
       Log.i(TAG, "Single-device.");
-      jobManager.add(new StorageSyncJob());
+      jobManager.add(StorageSyncJob.forLocalChange());
     }
   }
 
@@ -57,7 +71,7 @@ public class StorageServiceMigrationJob extends MigrationJob {
 
   public static class Factory implements Job.Factory<StorageServiceMigrationJob> {
     @Override
-    public @NonNull StorageServiceMigrationJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull StorageServiceMigrationJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new StorageServiceMigrationJob(parameters);
     }
   }

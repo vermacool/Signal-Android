@@ -1,18 +1,17 @@
 package org.thoughtcrime.securesms.mediaoverview;
 
+import android.app.ActivityOptions;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -27,24 +26,39 @@ import androidx.loader.app.LoaderManager;
 import androidx.loader.content.Loader;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.bumptech.glide.Glide;
 import com.codewaves.stickyheadergrid.StickyHeaderGridLayoutManager;
 
+import org.signal.core.util.ByteSize;
+import org.signal.core.util.DimensionUnit;
+import org.signal.core.util.concurrent.LifecycleDisposable;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.MediaPreviewActivity;
+import org.thoughtcrime.securesms.LoggingFragment;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.attachments.DatabaseAttachment;
+import org.thoughtcrime.securesms.components.compose.DeleteSyncEducationDialog;
+import org.thoughtcrime.securesms.components.menu.ActionItem;
+import org.thoughtcrime.securesms.components.menu.SignalBottomActionBar;
 import org.thoughtcrime.securesms.components.voice.VoiceNoteMediaController;
 import org.thoughtcrime.securesms.components.voice.VoiceNotePlaybackState;
-import org.thoughtcrime.securesms.database.MediaDatabase;
+import org.thoughtcrime.securesms.database.AttachmentTable;
+import org.thoughtcrime.securesms.database.MediaTable;
 import org.thoughtcrime.securesms.database.loaders.GroupedThreadMediaLoader;
 import org.thoughtcrime.securesms.database.loaders.MediaLoader;
-import org.thoughtcrime.securesms.mms.GlideApp;
+import org.thoughtcrime.securesms.mediapreview.MediaIntentFactory;
+import org.thoughtcrime.securesms.mediapreview.MediaPreviewV2Activity;
 import org.thoughtcrime.securesms.mms.PartAuthority;
+import org.thoughtcrime.securesms.permissions.Permissions;
+import org.thoughtcrime.securesms.util.BottomOffsetDecoration;
 import org.thoughtcrime.securesms.util.MediaUtil;
-import org.thoughtcrime.securesms.util.Util;
-import org.thoughtcrime.securesms.util.WindowUtil;
+import org.thoughtcrime.securesms.util.ViewUtil;
 
-public final class MediaOverviewPageFragment extends Fragment
+import java.util.Arrays;
+import java.util.Objects;
+
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+
+public final class MediaOverviewPageFragment extends LoggingFragment
   implements MediaGalleryAllAdapter.ItemClickListener,
              MediaGalleryAllAdapter.AudioItemListener,
              LoaderManager.LoaderCallbacks<GroupedThreadMediaLoader.GroupedThreadMedia>
@@ -57,7 +71,7 @@ public final class MediaOverviewPageFragment extends Fragment
   private static final String GRID_MODE        = "grid_mode";
 
   private final ActionModeCallback            actionModeCallback = new ActionModeCallback();
-  private       MediaDatabase.Sorting         sorting            = MediaDatabase.Sorting.Newest;
+  private       MediaTable.Sorting            sorting            = MediaTable.Sorting.Newest;
   private       MediaLoader.MediaType         mediaType          = MediaLoader.MediaType.GALLERY;
   private       long                          threadId;
   private       TextView                      noMedia;
@@ -68,6 +82,8 @@ public final class MediaOverviewPageFragment extends Fragment
   private       MediaGalleryAllAdapter        adapter;
   private       GridMode                      gridMode;
   private       VoiceNoteMediaController      voiceNoteMediaController;
+  private       SignalBottomActionBar         bottomActionBar;
+  private       LifecycleDisposable           lifecycleDisposable;
 
   public static @NonNull Fragment newInstance(long threadId,
                                               @NonNull MediaLoader.MediaType mediaType,
@@ -102,44 +118,51 @@ public final class MediaOverviewPageFragment extends Fragment
   public void onActivityCreated(@Nullable Bundle savedInstanceState) {
     super.onActivityCreated(savedInstanceState);
 
-    voiceNoteMediaController = new VoiceNoteMediaController((AppCompatActivity) requireActivity());
+    voiceNoteMediaController = new VoiceNoteMediaController(requireActivity(), false);
   }
 
   @Override
   public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+    lifecycleDisposable = new LifecycleDisposable();
+    lifecycleDisposable.bindTo(getViewLifecycleOwner());
+
     Context context = requireContext();
     View    view    = inflater.inflate(R.layout.media_overview_page_fragment, container, false);
+    int     spans   = getResources().getInteger(R.integer.media_overview_cols);
 
-    this.recyclerView = view.findViewById(R.id.media_grid);
-    this.noMedia      = view.findViewById(R.id.no_images);
-    this.gridManager  = new StickyHeaderGridLayoutManager(getResources().getInteger(R.integer.media_overview_cols));
+    this.recyclerView    = view.findViewById(R.id.media_grid);
+    this.noMedia         = view.findViewById(R.id.no_images);
+    this.bottomActionBar = view.findViewById(R.id.media_overview_bottom_action_bar);
+    this.gridManager     = new StickyHeaderGridLayoutManager(spans);
 
     this.adapter = new MediaGalleryAllAdapter(context,
-                                              GlideApp.with(this),
+                                              Glide.with(this),
                                               new GroupedThreadMediaLoader.EmptyGroupedThreadMedia(),
                                               this,
                                               this,
                                               sorting.isRelatedToFileSize(),
-                                              threadId == MediaDatabase.ALL_THREADS);
+                                              threadId == MediaTable.ALL_THREADS);
     this.recyclerView.setAdapter(adapter);
     this.recyclerView.setLayoutManager(gridManager);
     this.recyclerView.setHasFixedSize(true);
+    this.recyclerView.addItemDecoration(new MediaGridDividerDecoration(spans, ViewUtil.dpToPx(4), adapter));
+    this.recyclerView.addItemDecoration(new BottomOffsetDecoration(ViewUtil.dpToPx(160)));
 
     MediaOverviewViewModel viewModel = MediaOverviewViewModel.getMediaOverviewViewModel(requireActivity());
 
     viewModel.getSortOrder()
-      .observe(this, sorting -> {
+      .observe(getViewLifecycleOwner(), sorting -> {
         if (sorting != null) {
           this.sorting = sorting;
           adapter.setShowFileSizes(sorting.isRelatedToFileSize());
           LoaderManager.getInstance(this).restartLoader(0, null, this);
-          refreshActionModeTitle();
+          updateMultiSelect();
         }
       });
 
     if (gridMode == GridMode.FOLLOW_MODEL) {
       viewModel.getDetailLayout()
-               .observe(this, this::setDetailView);
+               .observe(getViewLifecycleOwner(), this::setDetailView);
     } else {
       setDetailView(gridMode == GridMode.FIXED_DETAIL);
     }
@@ -151,7 +174,7 @@ public final class MediaOverviewPageFragment extends Fragment
     this.detail = detail;
     adapter.setDetailView(detail);
     refreshLayoutManager();
-    refreshActionModeTitle();
+    updateMultiSelect();
   }
 
   @Override
@@ -187,35 +210,37 @@ public final class MediaOverviewPageFragment extends Fragment
   }
 
   @Override
-  public void onMediaClicked(@NonNull MediaDatabase.MediaRecord mediaRecord) {
+  public void onMediaClicked(@NonNull View view, @NonNull MediaTable.MediaRecord mediaRecord) {
     if (actionMode != null) {
       handleMediaMultiSelectClick(mediaRecord);
     } else {
-      handleMediaPreviewClick(mediaRecord);
+      handleMediaPreviewClick(view, mediaRecord);
     }
   }
 
   @Override
   public void onDestroy() {
     super.onDestroy();
-    int childCount = recyclerView.getChildCount();
-    for (int i = 0; i < childCount; i++) {
-      adapter.detach(recyclerView.getChildViewHolder(recyclerView.getChildAt(i)));
+    if (recyclerView != null) {
+      int childCount = recyclerView.getChildCount();
+      for (int i = 0; i < childCount; i++) {
+        adapter.detach(recyclerView.getChildViewHolder(recyclerView.getChildAt(i)));
+      }
     }
   }
 
-  private void handleMediaMultiSelectClick(@NonNull MediaDatabase.MediaRecord mediaRecord) {
+  private void handleMediaMultiSelectClick(@NonNull MediaTable.MediaRecord mediaRecord) {
     MediaGalleryAllAdapter adapter = getListAdapter();
 
     adapter.toggleSelection(mediaRecord);
     if (adapter.getSelectedMediaCount() == 0) {
       actionMode.finish();
     } else {
-      refreshActionModeTitle();
+      updateMultiSelect();
     }
   }
 
-  private void handleMediaPreviewClick(@NonNull MediaDatabase.MediaRecord mediaRecord) {
+  private void handleMediaPreviewClick(@NonNull View view, @NonNull MediaTable.MediaRecord mediaRecord) {
     if (mediaRecord.getAttachment().getUri() == null) {
       return;
     }
@@ -228,17 +253,35 @@ public final class MediaOverviewPageFragment extends Fragment
     DatabaseAttachment attachment = mediaRecord.getAttachment();
 
     if (MediaUtil.isVideo(attachment) || MediaUtil.isImage(attachment)) {
-      Intent intent = new Intent(context, MediaPreviewActivity.class);
-      intent.putExtra(MediaPreviewActivity.DATE_EXTRA, mediaRecord.getDate());
-      intent.putExtra(MediaPreviewActivity.SIZE_EXTRA, mediaRecord.getAttachment().getSize());
-      intent.putExtra(MediaPreviewActivity.THREAD_ID_EXTRA, threadId);
-      intent.putExtra(MediaPreviewActivity.LEFT_IS_RECENT_EXTRA, true);
-      intent.putExtra(MediaPreviewActivity.HIDE_ALL_MEDIA_EXTRA, true);
-      intent.putExtra(MediaPreviewActivity.SHOW_THREAD_EXTRA, threadId == MediaDatabase.ALL_THREADS);
-      intent.putExtra(MediaPreviewActivity.SORTING_EXTRA, sorting.ordinal());
-
-      intent.setDataAndType(mediaRecord.getAttachment().getUri(), mediaRecord.getContentType());
-      context.startActivity(intent);
+      if (mediaRecord.getAttachment().transferState != AttachmentTable.TRANSFER_PROGRESS_DONE) {
+        Toast.makeText(context, R.string.MediaOverviewActivity_this_media_is_not_sent_yet, Toast.LENGTH_LONG).show();
+        return;
+      }
+      MediaIntentFactory.MediaPreviewArgs args = new MediaIntentFactory.MediaPreviewArgs(
+          threadId,
+          mediaRecord.getDate(),
+          Objects.requireNonNull(mediaRecord.getAttachment().getUri()),
+          mediaRecord.getContentType(),
+          mediaRecord.getAttachment().size,
+          mediaRecord.getAttachment().caption,
+          true,
+          true,
+          threadId == MediaTable.ALL_THREADS,
+          true,
+          sorting,
+          attachment.videoGif,
+          new MediaIntentFactory.SharedElementArgs(
+              attachment.width,
+              attachment.height,
+              DimensionUnit.DP.toDp(12),
+              DimensionUnit.DP.toDp(12),
+              DimensionUnit.DP.toDp(12),
+              DimensionUnit.DP.toDp(12)
+          ),
+          false);
+      view.setTransitionName(MediaPreviewV2Activity.SHARED_ELEMENT_TRANSITION_NAME);
+      ActivityOptions options = ActivityOptions.makeSceneTransitionAnimation(requireActivity(), view, MediaPreviewV2Activity.SHARED_ELEMENT_TRANSITION_NAME);
+      context.startActivity(MediaIntentFactory.create(context, args), options.toBundle());
     } else {
       if (!MediaUtil.isAudio(attachment)) {
         showFileExternally(context, mediaRecord);
@@ -246,7 +289,7 @@ public final class MediaOverviewPageFragment extends Fragment
     }
   }
 
-  private static void showFileExternally(@NonNull Context context, @NonNull MediaDatabase.MediaRecord mediaRecord) {
+  private static void showFileExternally(@NonNull Context context, @NonNull MediaTable.MediaRecord mediaRecord) {
       Uri uri = mediaRecord.getAttachment().getUri();
 
       Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -261,44 +304,41 @@ public final class MediaOverviewPageFragment extends Fragment
     }
 
   @Override
-  public void onMediaLongClicked(MediaDatabase.MediaRecord mediaRecord) {
-    ((MediaGalleryAllAdapter) recyclerView.getAdapter()).toggleSelection(mediaRecord);
-    recyclerView.getAdapter().notifyDataSetChanged();
-
+  public void onMediaLongClicked(MediaTable.MediaRecord mediaRecord) {
     if (actionMode == null) {
       enterMultiSelect();
     }
+
+    handleMediaMultiSelectClick(mediaRecord);
+  }
+
+  private void handleDeleteSelectedMedia() {
+    if (DeleteSyncEducationDialog.shouldShow()) {
+      lifecycleDisposable.add(
+          DeleteSyncEducationDialog.show(getChildFragmentManager())
+                                   .subscribe(this::handleDeleteSelectedMedia)
+      );
+      return;
+    }
+
+    MediaActions.handleDeleteMedia(requireContext(), getListAdapter().getSelectedMedia());
+    exitMultiSelect();
   }
 
   private void handleSelectAllMedia() {
     getListAdapter().selectAllMedia();
-    refreshActionModeTitle();
-  }
-
-  private void refreshActionModeTitle() {
-    if (actionMode != null) {
-      actionMode.setTitle(getActionModeTitle());
-    }
+    updateMultiSelect();
   }
 
   private String getActionModeTitle() {
-    MediaGalleryAllAdapter adapter           = getListAdapter();
-    int                    mediaCount        = adapter.getSelectedMediaCount();
-    boolean                showTotalFileSize = detail                                     ||
-                                               mediaType != MediaLoader.MediaType.GALLERY ||
-                                               sorting   == MediaDatabase.Sorting.Largest;
+    MediaGalleryAllAdapter adapter       = getListAdapter();
+    int                    mediaCount    = adapter.getSelectedMediaCount();
+    long                   totalFileSize = adapter.getSelectedMediaTotalFileSize();
 
-    if (showTotalFileSize) {
-      long                   totalFileSize = adapter.getSelectedMediaTotalFileSize();
-      return getResources().getQuantityString(R.plurals.MediaOverviewActivity_d_items_s,
+    return getResources().getQuantityString(R.plurals.MediaOverviewActivity_d_selected_s,
                                             mediaCount,
                                             mediaCount,
-                                            Util.getPrettyFileSize(totalFileSize));
-    } else {
-      return getResources().getQuantityString(R.plurals.MediaOverviewActivity_d_items,
-                                            mediaCount,
-                                            mediaCount);
-    }
+                                            new ByteSize(totalFileSize).toUnitString());
   }
 
   private MediaGalleryAllAdapter getListAdapter() {
@@ -309,7 +349,37 @@ public final class MediaOverviewPageFragment extends Fragment
     FragmentActivity activity = requireActivity();
     actionMode = ((AppCompatActivity) activity).startSupportActionMode(actionModeCallback);
     ((MediaOverviewActivity) activity).onEnterMultiSelect();
+    ViewUtil.animateIn(bottomActionBar, bottomActionBar.getEnterAnimation());
+    updateMultiSelect();
   }
+
+  private void exitMultiSelect() {
+    actionMode.finish();
+    actionMode = null;
+    ViewUtil.animateOut(bottomActionBar, bottomActionBar.getExitAnimation());
+  }
+
+  private void updateMultiSelect() {
+    if (actionMode != null) {
+      actionMode.setTitle(getActionModeTitle());
+
+      int selectionCount = getListAdapter().getSectionCount();
+
+      bottomActionBar.setItems(Arrays.asList(
+          new ActionItem(R.drawable.symbol_save_android_24, getResources().getQuantityString(R.plurals.MediaOverviewActivity_save_plural, selectionCount), () -> {
+            lifecycleDisposable.add(
+                MediaActions
+                    .handleSaveMedia(MediaOverviewPageFragment.this, getListAdapter().getSelectedMedia())
+                    .observeOn(AndroidSchedulers.mainThread())
+                    .subscribe(this::exitMultiSelect)
+            );
+          }),
+          new ActionItem(R.drawable.symbol_check_circle_24, getString(R.string.MediaOverviewActivity_select_all), this::handleSelectAllMedia),
+          new ActionItem(R.drawable.symbol_trash_24, getResources().getQuantityString(R.plurals.MediaOverviewActivity_delete_plural, selectionCount), this::handleDeleteSelectedMedia)
+      ));
+    }
+  }
+
 
   @Override
   public void onPlay(@NonNull Uri audioUri, double progress, long messageId) {
@@ -341,20 +411,17 @@ public final class MediaOverviewPageFragment extends Fragment
     voiceNoteMediaController.getVoiceNotePlaybackState().removeObserver(observer);
   }
 
-  private class ActionModeCallback implements ActionMode.Callback {
+  @SuppressWarnings("deprecation")
+  @Override
+  public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+    Permissions.onRequestPermissionsResult(this, requestCode, permissions, grantResults);
+  }
 
-    private int originalStatusBarColor;
+  private class ActionModeCallback implements ActionMode.Callback {
 
     @Override
     public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-      mode.getMenuInflater().inflate(R.menu.media_overview_context, menu);
       mode.setTitle(getActionModeTitle());
-
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-        Window window = requireActivity().getWindow();
-        originalStatusBarColor = window.getStatusBarColor();
-        WindowUtil.setStatusBarColor(requireActivity().getWindow(), getResources().getColor(R.color.action_mode_status_bar));
-      }
       return true;
     }
 
@@ -365,33 +432,17 @@ public final class MediaOverviewPageFragment extends Fragment
 
     @Override
     public boolean onActionItemClicked(ActionMode mode, MenuItem menuItem) {
-      switch (menuItem.getItemId()) {
-        case R.id.save:
-          MediaActions.handleSaveMedia(MediaOverviewPageFragment.this,
-                                       getListAdapter().getSelectedMedia(),
-                                       () -> actionMode.finish());
-          return true;
-        case R.id.delete:
-          MediaActions.handleDeleteMedia(requireContext(), getListAdapter().getSelectedMedia());
-          actionMode.finish();
-          return true;
-        case R.id.select_all:
-          handleSelectAllMedia();
-          return true;
-      }
       return false;
     }
 
     @Override
     public void onDestroyActionMode(ActionMode mode) {
-      actionMode = null;
       getListAdapter().clearSelection();
 
       FragmentActivity activity = requireActivity();
-
       ((MediaOverviewActivity) activity).onExitMultiSelect();
 
-      WindowUtil.setStatusBarColor(requireActivity().getWindow(), originalStatusBarColor);
+      exitMultiSelect();
     }
   }
 

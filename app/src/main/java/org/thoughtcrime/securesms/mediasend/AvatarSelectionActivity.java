@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Point;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.WindowManager;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -13,21 +14,23 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentTransaction;
-import androidx.lifecycle.ViewModelProviders;
 
+import org.signal.imageeditor.core.model.EditorModel;
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.TransportOptions;
-import org.thoughtcrime.securesms.imageeditor.model.EditorModel;
+import org.thoughtcrime.securesms.mediasend.v2.gallery.MediaGalleryFragment;
+import org.thoughtcrime.securesms.mms.MediaConstraints;
 import org.thoughtcrime.securesms.profiles.AvatarHelper;
 import org.thoughtcrime.securesms.providers.BlobProvider;
 import org.thoughtcrime.securesms.scribbles.ImageEditorFragment;
 import org.thoughtcrime.securesms.util.MediaUtil;
-import org.whispersystems.libsignal.util.guava.Optional;
 
 import java.io.FileDescriptor;
 import java.util.Collections;
+import java.util.Optional;
 
-public class AvatarSelectionActivity extends AppCompatActivity implements CameraFragment.Controller, ImageEditorFragment.Controller, MediaPickerFolderFragment.Controller, MediaPickerItemFragment.Controller {
+import io.reactivex.rxjava3.core.Flowable;
+
+public class AvatarSelectionActivity extends AppCompatActivity implements CameraFragment.Controller, ImageEditorFragment.Controller, MediaGalleryFragment.Callbacks {
 
   private static final Point AVATAR_DIMENSIONS = new Point(AvatarHelper.AVATAR_DIMENSIONS, AvatarHelper.AVATAR_DIMENSIONS);
 
@@ -60,21 +63,23 @@ public class AvatarSelectionActivity extends AppCompatActivity implements Camera
   @Override
   protected void onCreate(@Nullable Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
-    setContentView(R.layout.avatar_selection_activity);
 
-    MediaSendViewModel viewModel = ViewModelProviders.of(this, new MediaSendViewModel.Factory(getApplication(), new MediaRepository())).get(MediaSendViewModel.class);
-    viewModel.setTransport(TransportOptions.getPushTransportOption(this));
+    getWindow().addFlags(
+        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    );
+
+    setContentView(R.layout.avatar_selection_activity);
 
     if (isGalleryFirst()) {
       onGalleryClicked();
     } else {
-      onCameraSelected();
+      onNavigateToCamera();
     }
   }
 
   @Override
   public void onCameraError() {
-    Toast.makeText(this, R.string.error, Toast.LENGTH_SHORT).show();
+    Toast.makeText(this, androidx.biometric.R.string.default_error_msg, Toast.LENGTH_SHORT).show();
     finish();
   }
 
@@ -93,9 +98,11 @@ public class AvatarSelectionActivity extends AppCompatActivity implements Camera
                               data.length,
                               0,
                               false,
-                              Optional.of(Media.ALL_MEDIA_BUCKET_ID),
-                              Optional.absent(),
-                              Optional.absent()));
+                              false,
+                              Media.ALL_MEDIA_BUCKET_ID,
+                              null,
+                              null,
+                              null));
   }
 
   @Override
@@ -114,9 +121,9 @@ public class AvatarSelectionActivity extends AppCompatActivity implements Camera
       return;
     }
 
-    MediaPickerFolderFragment fragment    = MediaPickerFolderFragment.newInstance(this, null);
-    FragmentTransaction       transaction = getSupportFragmentManager().beginTransaction()
-                                                                 .replace(R.id.fragment_container, fragment);
+    MediaGalleryFragment fragment    = new MediaGalleryFragment();
+    FragmentTransaction  transaction = getSupportFragmentManager().beginTransaction()
+                                                                  .replace(R.id.fragment_container, fragment);
 
     if (isCameraFirst()) {
       transaction.addToBackStack(null);
@@ -126,13 +133,23 @@ public class AvatarSelectionActivity extends AppCompatActivity implements Camera
   }
 
   @Override
-  public int getDisplayRotation() {
-    return getWindowManager().getDefaultDisplay().getRotation();
+  public void onCameraCountButtonClicked() {
+    throw new UnsupportedOperationException("Cannot select more than one photo");
   }
 
   @Override
-  public void onCameraCountButtonClicked() {
-    throw new UnsupportedOperationException("Cannot select more than one photo");
+  public @NonNull Flowable<Optional<Media>> getMostRecentMediaItem() {
+    return Flowable.just(Optional.empty());
+  }
+
+  @Override
+  public @NonNull MediaConstraints getMediaConstraints() {
+    return MediaConstraints.getPushMediaConstraints();
+  }
+
+  @Override
+  public int getMaxVideoDuration() {
+    return -1;
   }
 
   @Override
@@ -144,43 +161,39 @@ public class AvatarSelectionActivity extends AppCompatActivity implements Camera
   }
 
   @Override
-  public void onFolderSelected(@NonNull MediaFolder folder) {
-    getSupportFragmentManager().beginTransaction()
-                               .replace(R.id.fragment_container, MediaPickerItemFragment.newInstance(folder.getBucketId(), folder.getTitle(), 1, false))
-                               .addToBackStack(null)
-                               .commit();
-  }
-
-  @Override
   public void onMediaSelected(@NonNull Media media) {
     currentMedia = media;
 
     getSupportFragmentManager().beginTransaction()
-                               .replace(R.id.fragment_container, ImageEditorFragment.newInstanceForAvatar(media.getUri()), IMAGE_EDITOR)
+                               .replace(R.id.fragment_container, ImageEditorFragment.newInstanceForAvatarCapture(media.getUri()), IMAGE_EDITOR)
                                .addToBackStack(IMAGE_EDITOR)
                                .commit();
   }
 
   @Override
-  public void onCameraSelected() {
-    if (isCameraFirst() && popToRoot()) {
-      return;
-    }
-
-    Fragment            fragment    = CameraFragment.newInstanceForAvatarCapture();
-    FragmentTransaction transaction = getSupportFragmentManager().beginTransaction()
-                                                                 .replace(R.id.fragment_container, fragment, IMAGE_CAPTURE);
-
-    if (isGalleryFirst()) {
-      transaction.addToBackStack(null);
-    }
-
-    transaction.commit();
+  public void onDoneEditing() {
+    handleSave();
   }
 
   @Override
-  public void onDoneEditing() {
-    handleSave();
+  public void onCancelEditing() {
+    finish();
+  }
+
+  @Override
+  public void onMainImageLoaded() {
+  }
+
+  @Override
+  public void onMainImageFailedToLoad() {
+  }
+
+  @Override
+  public void restoreState() {
+  }
+
+  @Override
+  public void onQrCodeFound(@NonNull String data) {
   }
 
   public boolean popToRoot() {
@@ -228,5 +241,52 @@ public class AvatarSelectionActivity extends AppCompatActivity implements Camera
                                                 setResult(RESULT_OK, result);
                                                 finish();
                                               });
+  }
+
+  @Override
+  public boolean isMultiselectEnabled() {
+    return false;
+  }
+
+  @Override
+  public void onMediaUnselected(@NonNull Media media) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void onSelectedMediaClicked(@NonNull Media media) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void onNavigateToCamera() {
+    if (isCameraFirst() && popToRoot()) {
+      return;
+    }
+
+    Fragment            fragment    = CameraFragment.newInstanceForAvatarCapture();
+    FragmentTransaction transaction = getSupportFragmentManager().beginTransaction()
+                                                                 .replace(R.id.fragment_container, fragment, IMAGE_CAPTURE);
+
+    if (isGalleryFirst()) {
+      transaction.addToBackStack(null);
+    }
+
+    transaction.commit();
+  }
+
+  @Override
+  public void onSubmit() {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void onToolbarNavigationClicked() {
+    finish();
+  }
+
+  @Override
+  public boolean isCameraEnabled() {
+    return true;
   }
 }

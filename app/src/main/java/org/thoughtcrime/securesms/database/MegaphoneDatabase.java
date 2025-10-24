@@ -6,15 +6,16 @@ import android.database.Cursor;
 
 import androidx.annotation.NonNull;
 
-import net.sqlcipher.database.SQLiteDatabase;
-import net.sqlcipher.database.SQLiteOpenHelper;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper;
 
+import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.crypto.DatabaseSecret;
 import org.thoughtcrime.securesms.crypto.DatabaseSecretProvider;
 import org.thoughtcrime.securesms.database.model.MegaphoneRecord;
 import org.thoughtcrime.securesms.megaphone.Megaphones.Event;
-import org.thoughtcrime.securesms.util.CursorUtil;
+import org.signal.core.util.CursorUtil;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -25,7 +26,7 @@ import java.util.Set;
 /**
  * IMPORTANT: Writes should only be made through {@link org.thoughtcrime.securesms.megaphone.MegaphoneRepository}.
  */
-public class MegaphoneDatabase extends SQLiteOpenHelper implements SignalDatabase {
+public class MegaphoneDatabase extends SQLiteOpenHelper implements SignalDatabaseOpenHelper {
 
   private static final String TAG = Log.tag(MegaphoneDatabase.class);
 
@@ -49,13 +50,13 @@ public class MegaphoneDatabase extends SQLiteOpenHelper implements SignalDatabas
 
   private static volatile MegaphoneDatabase instance;
 
-  private final Application    application;
-  private final DatabaseSecret databaseSecret;
+  private final Application application;
 
   public static @NonNull MegaphoneDatabase getInstance(@NonNull Application context) {
     if (instance == null) {
       synchronized (MegaphoneDatabase.class) {
         if (instance == null) {
+          SqlCipherLibraryLoader.load();
           instance = new MegaphoneDatabase(context, DatabaseSecretProvider.getOrCreateDatabaseSecret(context));
         }
       }
@@ -64,22 +65,15 @@ public class MegaphoneDatabase extends SQLiteOpenHelper implements SignalDatabas
   }
 
   public MegaphoneDatabase(@NonNull Application application, @NonNull DatabaseSecret databaseSecret) {
-    super(application, DATABASE_NAME, null, DATABASE_VERSION, new SqlCipherDatabaseHook());
+    super(application, DATABASE_NAME, databaseSecret.asString(),  null, DATABASE_VERSION, 0, new SqlCipherErrorHandler(application, DATABASE_NAME), new SqlCipherDatabaseHook(), true);
 
-    this.application    = application;
-    this.databaseSecret = databaseSecret;
+    this.application = application;
   }
 
   @Override
   public void onCreate(SQLiteDatabase db) {
     Log.i(TAG, "onCreate()");
-
     db.execSQL(CREATE_TABLE);
-
-    if (DatabaseFactory.getInstance(application).hasTable("megaphone")) {
-      Log.i(TAG, "Found old megaphone table. Migrating data.");
-      migrateDataFromPreviousDatabase(DatabaseFactory.getInstance(application).getRawDatabase(), db);
-    }
   }
 
   @Override
@@ -90,11 +84,7 @@ public class MegaphoneDatabase extends SQLiteOpenHelper implements SignalDatabas
   @Override
   public void onOpen(SQLiteDatabase db) {
     Log.i(TAG, "onOpen()");
-
-    if (DatabaseFactory.getInstance(application).hasTable("megaphone")) {
-      Log.i(TAG, "Dropping original megaphone table from the main database.");
-      DatabaseFactory.getInstance(application).getRawDatabase().rawExecSQL("DROP TABLE megaphone");
-    }
+    db.setForeignKeyConstraintsEnabled(true);
   }
 
   public void insert(@NonNull Collection<Event> events) {
@@ -193,28 +183,8 @@ public class MegaphoneDatabase extends SQLiteOpenHelper implements SignalDatabas
     getWritableDatabase().delete(TABLE_NAME, query, args);
   }
 
-  private @NonNull SQLiteDatabase getWritableDatabase() {
-    return getWritableDatabase(databaseSecret.asString());
-  }
-
   @Override
   public @NonNull SQLiteDatabase getSqlCipherDatabase() {
     return getWritableDatabase();
-  }
-
-  private static void migrateDataFromPreviousDatabase(@NonNull SQLiteDatabase oldDb, @NonNull SQLiteDatabase newDb) {
-    try (Cursor cursor = oldDb.rawQuery("SELECT * FROM megaphone", null)) {
-      while (cursor.moveToNext()) {
-        ContentValues values = new ContentValues();
-
-        values.put(EVENT, CursorUtil.requireString(cursor, "event"));
-        values.put(SEEN_COUNT, CursorUtil.requireInt(cursor, "seen_count"));
-        values.put(LAST_SEEN, CursorUtil.requireLong(cursor, "last_seen"));
-        values.put(FIRST_VISIBLE, CursorUtil.requireLong(cursor, "first_visible"));
-        values.put(FINISHED, CursorUtil.requireInt(cursor, "finished"));
-
-        newDb.insert(TABLE_NAME, null, values);
-      }
-    }
   }
 }

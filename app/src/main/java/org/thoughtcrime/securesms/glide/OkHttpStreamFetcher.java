@@ -1,3 +1,8 @@
+/*
+ * Copyright 2025 Signal Messenger, LLC
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 package org.thoughtcrime.securesms.glide;
 
 import androidx.annotation.NonNull;
@@ -20,16 +25,14 @@ import okhttp3.ResponseBody;
 /**
  * Fetches an {@link InputStream} using the okhttp library.
  */
-class OkHttpStreamFetcher implements DataFetcher<InputStream> {
-
-  private static final String TAG = OkHttpStreamFetcher.class.getSimpleName();
+public class OkHttpStreamFetcher implements DataFetcher<InputStream> {
 
   private final OkHttpClient client;
   private final GlideUrl     url;
   private       InputStream  stream;
   private       ResponseBody responseBody;
 
-  OkHttpStreamFetcher(OkHttpClient client, GlideUrl url) {
+  public OkHttpStreamFetcher(OkHttpClient client, GlideUrl url) {
     this.client = client;
     this.url = url;
   }

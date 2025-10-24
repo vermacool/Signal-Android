@@ -16,46 +16,57 @@
  */
 package org.thoughtcrime.securesms.conversation;
 
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.os.Build;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
-import androidx.annotation.AnyThread;
+import androidx.annotation.ColorInt;
+import androidx.annotation.DrawableRes;
 import androidx.annotation.LayoutRes;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
+import androidx.media3.common.MediaItem;
+
+import com.bumptech.glide.RequestManager;
+
 import org.signal.core.util.logging.Log;
 import org.signal.paging.PagingController;
 import org.thoughtcrime.securesms.BindableConversationItem;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.conversation.colors.Colorizable;
+import org.thoughtcrime.securesms.conversation.colors.Colorizer;
+import org.thoughtcrime.securesms.conversation.mutiselect.MultiselectPart;
+import org.thoughtcrime.securesms.database.model.MmsMessageRecord;
 import org.thoughtcrime.securesms.database.model.MessageRecord;
-import org.thoughtcrime.securesms.mms.GlideRequests;
-import org.thoughtcrime.securesms.recipients.Recipient;
+import org.thoughtcrime.securesms.giph.mp4.GiphyMp4Playable;
+import org.thoughtcrime.securesms.giph.mp4.GiphyMp4PlaybackPolicyEnforcer;
+import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.util.CachedInflater;
 import org.thoughtcrime.securesms.util.DateUtils;
+import org.thoughtcrime.securesms.util.Projection;
+import org.thoughtcrime.securesms.util.ProjectionList;
 import org.thoughtcrime.securesms.util.StickyHeaderDecoration;
-import org.thoughtcrime.securesms.util.Util;
+import org.thoughtcrime.securesms.util.ThemeUtil;
 import org.thoughtcrime.securesms.util.ViewUtil;
-import org.whispersystems.libsignal.util.guava.Optional;
 
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -67,10 +78,15 @@ import java.util.Set;
  */
 public class ConversationAdapter
     extends ListAdapter<ConversationMessage, RecyclerView.ViewHolder>
-    implements StickyHeaderDecoration.StickyHeaderAdapter<ConversationAdapter.StickyHeaderViewHolder>
+    implements StickyHeaderDecoration.StickyHeaderAdapter<ConversationAdapter.StickyHeaderViewHolder>,
+               ConversationAdapterBridge
 {
 
   private static final String TAG = Log.tag(ConversationAdapter.class);
+
+  public static final int HEADER_TYPE_POPOVER_DATE = 1;
+  public static final int HEADER_TYPE_INLINE_DATE  = 2;
+  public static final int HEADER_TYPE_LAST_SEEN    = 3;
 
   private static final int MESSAGE_TYPE_OUTGOING_MULTIMEDIA = 0;
   private static final int MESSAGE_TYPE_OUTGOING_TEXT       = 1;
@@ -78,35 +94,37 @@ public class ConversationAdapter
   private static final int MESSAGE_TYPE_INCOMING_TEXT       = 3;
   private static final int MESSAGE_TYPE_UPDATE              = 4;
   private static final int MESSAGE_TYPE_HEADER              = 5;
-  private static final int MESSAGE_TYPE_FOOTER              = 6;
+  public  static final int MESSAGE_TYPE_FOOTER              = 6;
   private static final int MESSAGE_TYPE_PLACEHOLDER         = 7;
 
-  private static final long HEADER_ID = Long.MIN_VALUE;
-  private static final long FOOTER_ID = Long.MIN_VALUE + 1;
-
   private final ItemClickListener clickListener;
+  private final Context           context;
   private final LifecycleOwner    lifecycleOwner;
-  private final GlideRequests     glideRequests;
+  private final RequestManager    requestManager;
   private final Locale            locale;
-  private final Recipient         recipient;
+  private final Set<MultiselectPart>         selected;
+  private final Calendar                     calendar;
 
-  private final Set<ConversationMessage>  selected;
-  private final List<ConversationMessage> fastRecords;
-  private final Set<Long>                 releasedFastRecords;
-  private final Calendar                  calendar;
-  private final MessageDigest             digest;
+  private String                      searchQuery;
+  private ConversationMessage         recordToPulse;
+  private View                        typingView;
+  private View                        footerView;
+  private PagingController            pagingController;
+  private boolean                     hasWallpaper;
+  private boolean                     isMessageRequestAccepted;
+  private ConversationMessage         inlineContent;
+  private Colorizer                   colorizer;
+  private boolean                     isTypingViewEnabled;
+  private ConversationItemDisplayMode displayMode;
+  private PulseRequest                pulseRequest;
 
-  private String              searchQuery;
-  private ConversationMessage recordToPulse;
-  private View                headerView;
-  private View                footerView;
-  private PagingController    pagingController;
-
-  ConversationAdapter(@NonNull LifecycleOwner lifecycleOwner,
-                      @NonNull GlideRequests glideRequests,
+  public ConversationAdapter(@NonNull Context context,
+                      @NonNull LifecycleOwner lifecycleOwner,
+                      @NonNull RequestManager requestManager,
                       @NonNull Locale locale,
                       @Nullable ItemClickListener clickListener,
-                      @NonNull Recipient recipient)
+                      boolean hasWallpaper,
+                      @NonNull Colorizer colorizer)
   {
     super(new DiffUtil.ItemCallback<ConversationMessage>() {
       @Override
@@ -120,24 +138,22 @@ public class ConversationAdapter
       }
     });
 
-    this.lifecycleOwner = lifecycleOwner;
+    this.lifecycleOwner               = lifecycleOwner;
+    this.context                      = context;
 
-    this.glideRequests       = glideRequests;
-    this.locale              = locale;
-    this.clickListener       = clickListener;
-    this.recipient           = recipient;
-    this.selected            = new HashSet<>();
-    this.fastRecords         = new ArrayList<>();
-    this.releasedFastRecords = new HashSet<>();
-    this.calendar            = Calendar.getInstance();
-    this.digest              = getMessageDigestOrThrow();
-
-    setHasStableIds(true);
+    this.requestManager               = requestManager;
+    this.locale                       = locale;
+    this.clickListener                = clickListener;
+    this.selected                     = new HashSet<>();
+    this.calendar                     = Calendar.getInstance();
+    this.hasWallpaper                 = hasWallpaper;
+    this.isMessageRequestAccepted     = true;
+    this.colorizer                    = colorizer;
   }
 
   @Override
   public int getItemViewType(int position) {
-    if (hasHeader() && position == 0) {
+    if (isTypingViewEnabled() && position == 0) {
       return MESSAGE_TYPE_HEADER;
     }
 
@@ -153,31 +169,13 @@ public class ConversationAdapter
     } else if (messageRecord.isUpdate()) {
       return MESSAGE_TYPE_UPDATE;
     } else if (messageRecord.isOutgoing()) {
-      return messageRecord.isMms() ? MESSAGE_TYPE_OUTGOING_MULTIMEDIA : MESSAGE_TYPE_OUTGOING_TEXT;
+      return conversationMessage.isTextOnly(context) ? MESSAGE_TYPE_OUTGOING_TEXT : MESSAGE_TYPE_OUTGOING_MULTIMEDIA;
     } else {
-      return messageRecord.isMms() ? MESSAGE_TYPE_INCOMING_MULTIMEDIA : MESSAGE_TYPE_INCOMING_TEXT;
+      return conversationMessage.isTextOnly(context) ? MESSAGE_TYPE_INCOMING_TEXT : MESSAGE_TYPE_INCOMING_MULTIMEDIA;
     }
   }
 
-  @Override
-  public long getItemId(int position) {
-    if (hasHeader() && position == 0) {
-      return HEADER_ID;
-    }
-
-    if (hasFooter() && position == getItemCount() - 1) {
-      return FOOTER_ID;
-    }
-
-    ConversationMessage message = getItem(position);
-
-    if (message == null) {
-      return -1;
-    }
-
-    return message.getUniqueId(digest);
-  }
-
+  @SuppressLint("ClickableViewAccessibility")
   @Override
   public @NonNull RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
     switch (viewType) {
@@ -186,19 +184,20 @@ public class ConversationAdapter
       case MESSAGE_TYPE_OUTGOING_TEXT:
       case MESSAGE_TYPE_OUTGOING_MULTIMEDIA:
       case MESSAGE_TYPE_UPDATE:
-        View                     itemView = CachedInflater.from(parent.getContext()).inflate(getLayoutForViewType(viewType), parent, false);
-        BindableConversationItem bindable = (BindableConversationItem) itemView;
+        View                          itemView        = CachedInflater.from(parent.getContext()).inflate(getLayoutForViewType(viewType), parent, false);
+        BindableConversationItem      bindable        = (BindableConversationItem) itemView;
 
-        itemView.setOnClickListener(view -> {
+        itemView.setOnClickListener((v) -> {
           if (clickListener != null) {
-            clickListener.onItemClick(bindable.getConversationMessage());
+            clickListener.onItemClick(bindable.getMultiselectPartForLatestTouch());
           }
         });
 
-        itemView.setOnLongClickListener(view -> {
+        itemView.setOnLongClickListener((v) -> {
           if (clickListener != null) {
-            clickListener.onItemLongClick(itemView, bindable.getConversationMessage());
+            clickListener.onItemLongClick(itemView, bindable.getMultiselectPartForLatestTouch());
           }
+
           return true;
         });
 
@@ -210,11 +209,51 @@ public class ConversationAdapter
         v.setLayoutParams(new FrameLayout.LayoutParams(1, ViewUtil.dpToPx(100)));
         return new PlaceholderViewHolder(v);
       case MESSAGE_TYPE_HEADER:
+        return new HeaderViewHolder(CachedInflater.from(parent.getContext()).inflate(R.layout.cursor_adapter_header_footer_view, parent, false));
       case MESSAGE_TYPE_FOOTER:
-        return new HeaderFooterViewHolder(CachedInflater.from(parent.getContext()).inflate(R.layout.cursor_adapter_header_footer_view, parent, false));
+        return new FooterViewHolder(CachedInflater.from(parent.getContext()).inflate(R.layout.cursor_adapter_header_footer_view, parent, false));
       default:
         throw new IllegalStateException("Cannot create viewholder for type: " + viewType);
     }
+  }
+
+  private boolean containsValidPayload(@NonNull List<Object> payloads) {
+    return payloads.contains(PAYLOAD_TIMESTAMP) || payloads.contains(PAYLOAD_NAME_COLORS) || payloads.contains(PAYLOAD_SELECTED);
+  }
+
+  @Override
+  public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position, @NonNull List<Object> payloads) {
+    if (containsValidPayload(payloads)) {
+      switch (getItemViewType(position)) {
+        case MESSAGE_TYPE_INCOMING_TEXT:
+        case MESSAGE_TYPE_INCOMING_MULTIMEDIA:
+        case MESSAGE_TYPE_OUTGOING_TEXT:
+        case MESSAGE_TYPE_OUTGOING_MULTIMEDIA:
+        case MESSAGE_TYPE_UPDATE:
+          ConversationViewHolder conversationViewHolder = (ConversationViewHolder) holder;
+          if (payloads.contains(PAYLOAD_TIMESTAMP)) {
+            conversationViewHolder.getBindable().updateTimestamps();
+          }
+
+          if (payloads.contains(PAYLOAD_NAME_COLORS)) {
+            conversationViewHolder.getBindable().updateContactNameColor();
+          }
+
+          if (payloads.contains(PAYLOAD_SELECTED)) {
+            conversationViewHolder.getBindable().updateSelectedState();
+          }
+
+        default:
+          return;
+      }
+    } else {
+      super.onBindViewHolder(holder, position, payloads);
+    }
+  }
+
+  public void setCondensedMode(ConversationItemDisplayMode condensedMode) {
+    this.displayMode = condensedMode;
+    notifyDataSetChanged();
   }
 
   @Override
@@ -232,23 +271,30 @@ public class ConversationAdapter
         ConversationMessage previousMessage = adapterPosition < getItemCount() - 1  && !isFooterPosition(adapterPosition + 1) ? getItem(adapterPosition + 1) : null;
         ConversationMessage nextMessage     = adapterPosition > 0                   && !isHeaderPosition(adapterPosition - 1) ? getItem(adapterPosition - 1) : null;
 
+        ConversationItemDisplayMode itemDisplayMode = displayMode != null ? displayMode : ConversationItemDisplayMode.Standard.INSTANCE;
+
         conversationViewHolder.getBindable().bind(lifecycleOwner,
                                                   conversationMessage,
-                                                  Optional.fromNullable(previousMessage != null ? previousMessage.getMessageRecord() : null),
-                                                  Optional.fromNullable(nextMessage != null ? nextMessage.getMessageRecord() : null),
-                                                  glideRequests,
+                                                  Optional.ofNullable(previousMessage != null ? previousMessage.getMessageRecord() : null),
+                                                  Optional.ofNullable(nextMessage != null ? nextMessage.getMessageRecord() : null),
+                                                  requestManager,
                                                   locale,
                                                   selected,
-                                                  recipient,
+                                                  conversationMessage.getThreadRecipient(),
                                                   searchQuery,
-                                                  conversationMessage == recordToPulse);
+                                                  conversationMessage == recordToPulse,
+                                                  hasWallpaper && itemDisplayMode.displayWallpaper(),
+                                                  isMessageRequestAccepted,
+                                                  conversationMessage == inlineContent,
+                                                  colorizer,
+                                                  itemDisplayMode);
 
         if (conversationMessage == recordToPulse) {
           recordToPulse = null;
         }
         break;
       case MESSAGE_TYPE_HEADER:
-        ((HeaderFooterViewHolder) holder).bind(headerView);
+        ((HeaderViewHolder) holder).bind(typingView);
         break;
       case MESSAGE_TYPE_FOOTER:
         ((HeaderFooterViewHolder) holder).bind(footerView);
@@ -258,17 +304,14 @@ public class ConversationAdapter
 
   @Override
   public int getItemCount() {
-    boolean hasHeader = headerView != null;
     boolean hasFooter = footerView != null;
-    return super.getItemCount() + fastRecords.size() + (hasHeader ? 1 : 0) + (hasFooter ? 1 : 0);
+    return super.getItemCount() + (isTypingViewEnabled ? 1 : 0) + (hasFooter ? 1 : 0);
   }
 
   @Override
   public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
     if (holder instanceof ConversationViewHolder) {
       ((ConversationViewHolder) holder).getBindable().unbind();
-    } else if (holder instanceof HeaderFooterViewHolder) {
-      ((HeaderFooterViewHolder) holder).unbind();
     }
   }
 
@@ -283,52 +326,134 @@ public class ConversationAdapter
 
     if (conversationMessage == null) return -1;
 
-    calendar.setTime(new Date(conversationMessage.getMessageRecord().getDateSent()));
-    return Util.hashCode(calendar.get(Calendar.YEAR), calendar.get(Calendar.DAY_OF_YEAR));
+    if (displayMode.getScheduleMessageMode()) {
+      calendar.setTimeInMillis(((MmsMessageRecord) conversationMessage.getMessageRecord()).getScheduledDate());
+    } else if (displayMode == ConversationItemDisplayMode.EditHistory.INSTANCE) {
+      calendar.setTimeInMillis(conversationMessage.getMessageRecord().getDateSent());
+    } else {
+      calendar.setTimeInMillis(conversationMessage.getConversationTimestamp());
+    }
+    return calendar.get(Calendar.YEAR) * 1000L + calendar.get(Calendar.DAY_OF_YEAR);
   }
 
   @Override
-  public StickyHeaderViewHolder onCreateHeaderViewHolder(ViewGroup parent, int position) {
+  public StickyHeaderViewHolder onCreateHeaderViewHolder(ViewGroup parent, int position, int type) {
     return new StickyHeaderViewHolder(LayoutInflater.from(parent.getContext()).inflate(R.layout.conversation_item_header, parent, false));
   }
 
   @Override
-  public void onBindHeaderViewHolder(StickyHeaderViewHolder viewHolder, int position) {
+  public void onBindHeaderViewHolder(StickyHeaderViewHolder viewHolder, int position, int type) {
+    Context             context             = viewHolder.itemView.getContext();
     ConversationMessage conversationMessage = Objects.requireNonNull(getItem(position));
-    viewHolder.setText(DateUtils.getRelativeDate(viewHolder.itemView.getContext(), locale, conversationMessage.getMessageRecord().getDateReceived()));
-  }
 
-  public @Nullable ConversationMessage getItem(int position) {
-    position = hasHeader() ? position - 1 : position;
-
-    if (position == -1) {
-      return null;
-    } else if (position < fastRecords.size()) {
-      return fastRecords.get(position);
+    if (displayMode.getScheduleMessageMode()) {
+      viewHolder.setText(DateUtils.getScheduledMessagesDateHeaderString(viewHolder.itemView.getContext(), locale, ((MmsMessageRecord) conversationMessage.getMessageRecord()).getScheduledDate()));
+    } else if (displayMode == ConversationItemDisplayMode.EditHistory.INSTANCE) {
+      viewHolder.setText(DateUtils.getConversationDateHeaderString(viewHolder.itemView.getContext(), locale, conversationMessage.getMessageRecord().getDateSent()));
     } else {
-      int correctedPosition = position - fastRecords.size();
-      if (pagingController != null) {
-        pagingController.onDataNeededAroundIndex(correctedPosition);
+      viewHolder.setText(DateUtils.getConversationDateHeaderString(viewHolder.itemView.getContext(), locale, conversationMessage.getConversationTimestamp()));
+    }
+
+    if (type == HEADER_TYPE_POPOVER_DATE) {
+      if (hasWallpaper) {
+        viewHolder.setBackgroundRes(R.drawable.wallpaper_bubble_background_18);
+      } else {
+        viewHolder.setBackgroundRes(R.drawable.sticky_date_header_background);
       }
-      return super.getItem(correctedPosition);
+    } else if (type == HEADER_TYPE_INLINE_DATE) {
+      if (hasWallpaper) {
+        viewHolder.setBackgroundRes(R.drawable.wallpaper_bubble_background_18);
+      } else {
+        viewHolder.clearBackground();
+      }
+    }
+
+    if (hasWallpaper && ThemeUtil.isDarkTheme(context)) {
+      viewHolder.setTextColor(ContextCompat.getColor(context, R.color.signal_colorNeutralInverse));
+    } else {
+      viewHolder.setTextColor(ContextCompat.getColor(context, R.color.signal_colorOnSurfaceVariant));
     }
   }
 
-  public void submitList(@Nullable List<ConversationMessage> pagedList) {
-    cleanFastRecords();
-    super.submitList(pagedList);
+  public @Nullable ConversationMessage getConversationMessage(int position) {
+    return getItem(position);
+  }
+
+  public @Nullable ConversationMessage getItem(int position) {
+    position = isTypingViewEnabled() ? position - 1 : position;
+
+    if (position < 0) {
+      return null;
+    } else {
+      if (pagingController != null) {
+        pagingController.onDataNeededAroundIndex(position);
+      }
+
+      if (position < super.getItemCount()) {
+        return super.getItem(position);
+      } else {
+        Log.d(TAG, "Could not access corrected position " + position + " as it is out of bounds.");
+        return null;
+      }
+    }
+  }
+
+  /**
+   * Checks a range around the given position for nulls.
+   *
+   * @param position The position we wish to jump to.
+   * @return true if we seem like we've paged in the right data, false if not so.
+   */
+  public boolean canJumpToPosition(int position) {
+    position = isTypingViewEnabled() ? position - 1 : position;
+    if (position < 0) {
+      return false;
+    }
+
+    if (position > super.getItemCount()) {
+      Log.d(TAG, "Could not access corrected position " + position + " as it is out of bounds.");
+      return false;
+    }
+
+    int start = Math.max(position - 10, 0);
+    int end = Math.min(position + 5, super.getItemCount());
+
+    for (int i = start; i < end; i++) {
+      if (super.getItem(i) == null) {
+        if (pagingController != null) {
+          pagingController.onDataNeededAroundIndex(position);
+        }
+
+        return false;
+      }
+    }
+
+    return true;
   }
 
   public void setPagingController(@Nullable PagingController pagingController) {
     this.pagingController = pagingController;
   }
 
-  void onBindLastSeenViewHolder(StickyHeaderViewHolder viewHolder, int position) {
-    viewHolder.setText(viewHolder.itemView.getContext().getResources().getQuantityString(R.plurals.ConversationAdapter_n_unread_messages, (position + 1), (position + 1)));
+  public boolean isForRecipientId(@NonNull RecipientId recipientId) {
+    // TODO [alex] -- This should be fine, since we now have a 1:1 relationship between fragment and recipient.
+    return true;
   }
 
-  boolean hasNoConversationMessages() {
-    return getItemCount() + fastRecords.size() == 0;
+  void onBindLastSeenViewHolder(StickyHeaderViewHolder viewHolder, long unreadCount) {
+    viewHolder.setText(viewHolder.itemView.getContext().getResources().getQuantityString(R.plurals.ConversationAdapter_n_unread_messages, (int) unreadCount, (int) unreadCount));
+
+    if (hasWallpaper) {
+      viewHolder.setBackgroundRes(R.drawable.wallpaper_bubble_background_18);
+      viewHolder.setDividerColor(viewHolder.itemView.getResources().getColor(R.color.transparent_black_80));
+    } else {
+      viewHolder.clearBackground();
+      viewHolder.setDividerColor(viewHolder.itemView.getResources().getColor(R.color.core_grey_45));
+    }
+  }
+
+  public boolean hasNoConversationMessages() {
+    return super.getItemCount() == 0;
   }
 
   /**
@@ -336,8 +461,8 @@ public class ConversationAdapter
    * an adjusted message position based on adapter state.
    */
   @MainThread
-  int getAdapterPositionForMessagePosition(int messagePosition) {
-    return hasHeader() ? messagePosition + 1 : messagePosition;
+  public int getAdapterPositionForMessagePosition(int messagePosition) {
+    return isTypingViewEnabled() ? messagePosition + 1 : messagePosition;
   }
 
   /**
@@ -380,73 +505,81 @@ public class ConversationAdapter
   /**
    * Sets the view that appears at the bottom of the list (because the list is reversed).
    */
-  void setHeaderView(@Nullable View view) {
-    boolean hadHeader = hasHeader();
+  void setTypingView(@NonNull View view) {
+    this.typingView = view;
+  }
 
-    this.headerView = view;
+  void setTypingViewEnabled(boolean isTypingViewEnabled) {
+    if (typingView == null && isTypingViewEnabled) {
+      throw new IllegalStateException("Must set header before enabling.");
+    }
 
-    if (view == null && hadHeader) {
+    if (this.isTypingViewEnabled && !isTypingViewEnabled) {
+      this.isTypingViewEnabled = false;
       notifyItemRemoved(0);
-    } else if (view != null && hadHeader) {
+    } else if (this.isTypingViewEnabled) {
       notifyItemChanged(0);
-    } else if (view != null) {
+    } else if (isTypingViewEnabled) {
+      this.isTypingViewEnabled = true;
       notifyItemInserted(0);
     }
   }
 
   /**
-   * Returns the header view, if one was set.
-   */
-  @Nullable View getHeaderView() {
-    return headerView;
-  }
-
-  /**
    * Momentarily highlights a mention at the requested position.
    */
-  void pulseAtPosition(int position) {
+  public void pulseAtPosition(int position) {
     if (position >= 0 && position < getItemCount()) {
       int correctedPosition = isHeaderPosition(position) ? position + 1 : position;
 
       recordToPulse = getItem(correctedPosition);
+      pulseRequest = new PulseRequest(position, recordToPulse.getMessageRecord().isOutgoing());
       notifyItemChanged(correctedPosition);
     }
+  }
+
+  @Nullable
+  public PulseRequest consumePulseRequest() {
+    PulseRequest request = pulseRequest;
+    pulseRequest = null;
+    return request;
   }
 
   /**
    * Conversation search query updated. Allows rendering of text highlighting.
    */
   void onSearchQueryUpdated(String query) {
-    this.searchQuery = query;
-    notifyDataSetChanged();
+    if (!Objects.equals(query, this.searchQuery)) {
+      this.searchQuery = query;
+      notifyDataSetChanged();
+    }
   }
 
   /**
-   * Adds a record to a memory cache to allow it to be rendered immediately, as opposed to waiting
-   * for a database change.
+   * Lets the adapter know that the wallpaper state has changed.
+   * @return True if the internal wallpaper state changed, otherwise false.
    */
-  @MainThread
-  void addFastRecord(ConversationMessage conversationMessage) {
-    fastRecords.add(0, conversationMessage);
-    notifyDataSetChanged();
-  }
-
-  /**
-   * Marks a record as no-longer-needed. Will be removed from the adapter the next time the database
-   * changes.
-   */
-  @AnyThread
-  void releaseFastRecord(long id) {
-    synchronized (releasedFastRecords) {
-      releasedFastRecords.add(id);
+  public boolean onHasWallpaperChanged(boolean hasWallpaper) {
+    if (this.hasWallpaper != hasWallpaper) {
+      Log.d(TAG, "Resetting adapter due to wallpaper change.");
+      this.hasWallpaper = hasWallpaper;
+      notifyDataSetChanged();
+      return true;
+    } else {
+      return false;
     }
   }
 
   /**
    * Returns set of records that are selected in multi-select mode.
    */
-  Set<ConversationMessage> getSelectedItems() {
+  public Set<MultiselectPart> getSelectedItems() {
     return new HashSet<>(selected);
+  }
+
+  public void removeFromSelection(@NonNull Set<MultiselectPart> parts) {
+    selected.removeAll(parts);
+    updateSelected();
   }
 
   /**
@@ -454,27 +587,33 @@ public class ConversationAdapter
    */
   void clearSelection() {
     selected.clear();
+    updateSelected();
   }
 
   /**
    * Toggles the selected state of a record in multi-select mode.
    */
-  void toggleSelection(ConversationMessage conversationMessage) {
-    if (selected.contains(conversationMessage)) {
-      selected.remove(conversationMessage);
+  void toggleSelection(MultiselectPart multiselectPart) {
+    if (selected.contains(multiselectPart)) {
+      selected.remove(multiselectPart);
     } else {
-      selected.add(conversationMessage);
+      selected.add(multiselectPart);
     }
+    updateSelected();
+  }
+
+  private void updateSelected() {
+    notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTED);
   }
 
   /**
    * Provided a pool, this will initialize it with view counts that make sense.
    */
   @MainThread
-  static void initializePool(@NonNull RecyclerView.RecycledViewPool pool) {
-    pool.setMaxRecycledViews(MESSAGE_TYPE_INCOMING_TEXT, 15);
+  public static void initializePool(@NonNull RecyclerView.RecycledViewPool pool) {
+    pool.setMaxRecycledViews(MESSAGE_TYPE_INCOMING_TEXT, 25);
     pool.setMaxRecycledViews(MESSAGE_TYPE_INCOMING_MULTIMEDIA, 15);
-    pool.setMaxRecycledViews(MESSAGE_TYPE_OUTGOING_TEXT, 15);
+    pool.setMaxRecycledViews(MESSAGE_TYPE_OUTGOING_TEXT, 25);
     pool.setMaxRecycledViews(MESSAGE_TYPE_OUTGOING_MULTIMEDIA, 15);
     pool.setMaxRecycledViews(MESSAGE_TYPE_PLACEHOLDER, 15);
     pool.setMaxRecycledViews(MESSAGE_TYPE_HEADER, 1);
@@ -482,24 +621,8 @@ public class ConversationAdapter
     pool.setMaxRecycledViews(MESSAGE_TYPE_UPDATE, 5);
   }
 
-  @MainThread
-  private void cleanFastRecords() {
-    Util.assertMainThread();
-
-    synchronized (releasedFastRecords) {
-      Iterator<ConversationMessage> messageIterator = fastRecords.iterator();
-      while (messageIterator.hasNext()) {
-        long id = messageIterator.next().getMessageRecord().getId();
-        if (releasedFastRecords.contains(id)) {
-          messageIterator.remove();
-          releasedFastRecords.remove(id);
-        }
-      }
-    }
-  }
-
-  private boolean hasHeader() {
-    return headerView != null;
+  public boolean isTypingViewEnabled() {
+    return isTypingViewEnabled;
   }
 
   public boolean hasFooter() {
@@ -507,7 +630,7 @@ public class ConversationAdapter
   }
 
   private boolean isHeaderPosition(int position) {
-    return hasHeader() && position == 0;
+    return isTypingViewEnabled() && position == 0;
   }
 
   private boolean isFooterPosition(int position) {
@@ -525,19 +648,34 @@ public class ConversationAdapter
     }
   }
 
-  private static MessageDigest getMessageDigestOrThrow() {
+  public @Nullable ConversationMessage getLastVisibleConversationMessage(int position) {
     try {
-      return MessageDigest.getInstance("SHA1");
-    } catch (NoSuchAlgorithmException e) {
-      throw new AssertionError(e);
+      return getItem(position - ((hasFooter() && position == getItemCount() - 1) ? 1 : 0));
+    } catch (IndexOutOfBoundsException e) {
+      Log.w(TAG, "Race condition changed size of conversation", e);
+      return null;
     }
   }
 
-  public @Nullable ConversationMessage getLastVisibleConversationMessage(int position) {
-    return getItem(position - ((hasFooter() && position == getItemCount() - 1) ? 1 : 0));
+  public void setMessageRequestAccepted(boolean messageRequestAccepted) {
+    if (this.isMessageRequestAccepted != messageRequestAccepted) {
+      this.isMessageRequestAccepted = messageRequestAccepted;
+      notifyDataSetChanged();
+    }
   }
 
-  static class ConversationViewHolder extends RecyclerView.ViewHolder {
+  public void playInlineContent(@Nullable ConversationMessage conversationMessage) {
+    if (this.inlineContent != conversationMessage) {
+      this.inlineContent = conversationMessage;
+      notifyDataSetChanged();
+    }
+  }
+
+  public void updateTimestamps() {
+    notifyItemRangeChanged(0, getItemCount(), PAYLOAD_TIMESTAMP);
+  }
+
+  final static class ConversationViewHolder extends RecyclerView.ViewHolder implements GiphyMp4Playable, Colorizable {
     public ConversationViewHolder(final @NonNull View itemView) {
       super(itemView);
     }
@@ -545,14 +683,56 @@ public class ConversationAdapter
     public BindableConversationItem getBindable() {
       return (BindableConversationItem) itemView;
     }
+
+    @Override
+    public void showProjectionArea() {
+      getBindable().showProjectionArea();
+    }
+
+    @Override
+    public void hideProjectionArea() {
+      getBindable().hideProjectionArea();
+    }
+
+    @Override
+    public @Nullable MediaItem getMediaItem() {
+      return getBindable().getMediaItem();
+    }
+
+    @Override
+    public @Nullable GiphyMp4PlaybackPolicyEnforcer getPlaybackPolicyEnforcer() {
+      return getBindable().getPlaybackPolicyEnforcer();
+    }
+
+    @Override
+    public @NonNull Projection getGiphyMp4PlayableProjection(@NonNull ViewGroup recyclerView) {
+      return getBindable().getGiphyMp4PlayableProjection(recyclerView);
+    }
+
+    @Override
+    public boolean canPlayContent() {
+      return getBindable().canPlayContent();
+    }
+
+    @Override
+    public boolean shouldProjectContent() {
+      return getBindable().shouldProjectContent();
+    }
+
+    @Override
+    public @NonNull ProjectionList getColorizerProjections(@NonNull ViewGroup coordinateRoot) {
+      return getBindable().getColorizerProjections(coordinateRoot);
+    }
   }
 
   static class StickyHeaderViewHolder extends RecyclerView.ViewHolder {
     TextView textView;
+    View     divider;
 
     StickyHeaderViewHolder(View itemView) {
       super(itemView);
       textView = itemView.findViewById(R.id.text);
+      divider  = itemView.findViewById(R.id.last_seen_divider);
     }
 
     StickyHeaderViewHolder(TextView textView) {
@@ -563,9 +743,27 @@ public class ConversationAdapter
     public void setText(CharSequence text) {
       textView.setText(text);
     }
+
+    public void setTextColor(@ColorInt int color) {
+      textView.setTextColor(color);
+    }
+
+    public void setBackgroundRes(@DrawableRes int resId) {
+      textView.setBackgroundResource(resId);
+    }
+
+    public void setDividerColor(@ColorInt int color) {
+      if (divider != null) {
+        divider.setBackgroundColor(color);
+      }
+    }
+
+    public void clearBackground() {
+      textView.setBackground(null);
+    }
   }
 
-  private static class HeaderFooterViewHolder extends RecyclerView.ViewHolder {
+  public abstract static class HeaderFooterViewHolder extends RecyclerView.ViewHolder {
 
     private ViewGroup container;
 
@@ -578,12 +776,45 @@ public class ConversationAdapter
       unbind();
 
       if (view != null) {
+        removeViewFromParent(view);
         container.addView(view);
       }
     }
 
     void unbind() {
       container.removeAllViews();
+    }
+
+    private void removeViewFromParent(@NonNull View view) {
+      if (view.getParent() != null) {
+        ((ViewGroup) view.getParent()).removeView(view);
+      }
+    }
+  }
+
+  public static class FooterViewHolder extends HeaderFooterViewHolder {
+    FooterViewHolder(@NonNull View itemView) {
+      super(itemView);
+      setPaddingTop();
+    }
+
+    @Override
+    void bind(@Nullable View view) {
+      super.bind(view);
+      setPaddingTop();
+    }
+
+    private void setPaddingTop() {
+      if (Build.VERSION.SDK_INT <= 23) {
+        int addToPadding = ViewUtil.getStatusBarHeight(itemView) + (int) ThemeUtil.getThemedDimen(itemView.getContext(), android.R.attr.actionBarSize);
+        ViewUtil.setPaddingTop(itemView, itemView.getPaddingTop() + addToPadding);
+      }
+    }
+  }
+
+  public static class HeaderViewHolder extends HeaderFooterViewHolder {
+    HeaderViewHolder(@NonNull View itemView) {
+      super(itemView);
     }
   }
 
@@ -593,8 +824,8 @@ public class ConversationAdapter
     }
   }
 
-  interface ItemClickListener extends BindableConversationItem.EventListener {
-    void onItemClick(ConversationMessage item);
-    void onItemLongClick(View maskTarget, ConversationMessage item);
+  public interface ItemClickListener extends BindableConversationItem.EventListener {
+    void onItemClick(MultiselectPart item);
+    void onItemLongClick(View itemView, MultiselectPart item);
   }
 }

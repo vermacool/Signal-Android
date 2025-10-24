@@ -13,13 +13,14 @@ import androidx.annotation.NonNull;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.resource.bitmap.BitmapTransformation;
 
-import org.whispersystems.libsignal.util.guava.Preconditions;
+import org.whispersystems.signalservice.api.util.Preconditions;
 
 import java.security.MessageDigest;
 import java.util.Locale;
 
 public final class BlurTransformation extends BitmapTransformation {
 
+  private static final int  VERSION = 1;
   public static final float MAX_RADIUS = 25f;
 
   private final RenderScript rs;
@@ -41,7 +42,9 @@ public final class BlurTransformation extends BitmapTransformation {
     Matrix scaleMatrix = new Matrix();
     scaleMatrix.setScale(bitmapScaleFactor, bitmapScaleFactor);
 
-    Bitmap              blurredBitmap = Bitmap.createBitmap(toTransform, 0, 0, outWidth, outHeight, scaleMatrix, true);
+    int                 targetWidth   = Math.min(outWidth, toTransform.getWidth());
+    int                 targetHeight  = Math.min(outHeight, toTransform.getHeight());
+    Bitmap              blurredBitmap = Bitmap.createBitmap(toTransform, 0, 0, targetWidth, targetHeight, scaleMatrix, true);
     Allocation          input         = Allocation.createFromBitmap(rs, blurredBitmap, Allocation.MipmapControl.MIPMAP_FULL, Allocation.USAGE_SHARED);
     Allocation          output        = Allocation.createTyped(rs, input.getType());
     ScriptIntrinsicBlur script        = ScriptIntrinsicBlur.create(rs, Element.U8_4(rs));
@@ -56,6 +59,6 @@ public final class BlurTransformation extends BitmapTransformation {
 
   @Override
   public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {
-    messageDigest.update(String.format(Locale.US, "blur-%f-%f", bitmapScaleFactor, blurRadius).getBytes());
+    messageDigest.update(String.format(Locale.US, "blur-%f-%f-%d", bitmapScaleFactor, blurRadius, VERSION).getBytes());
   }
 }

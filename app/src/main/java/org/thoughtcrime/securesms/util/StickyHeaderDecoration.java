@@ -30,15 +30,17 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
   private final StickyHeaderAdapter   adapter;
   private final boolean               renderInline;
   private final boolean               sticky;
+  private final int                   type;
 
   /**
    * @param adapter the sticky header adapter to use
    */
-  public StickyHeaderDecoration(StickyHeaderAdapter adapter, boolean renderInline, boolean sticky) {
+  public StickyHeaderDecoration(StickyHeaderAdapter adapter, boolean renderInline, boolean sticky, int type) {
     this.adapter      = adapter;
     this.headerCache  = new HashMap<>();
     this.renderInline = renderInline;
     this.sticky       = sticky;
+    this.type         = type;
   }
 
   /**
@@ -59,7 +61,7 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
     outRect.set(0, headerHeight, 0, 0);
   }
 
-  protected boolean hasHeader(RecyclerView parent, StickyHeaderAdapter adapter, int adapterPos) {
+  protected boolean hasHeader(RecyclerView parent, StickyHeaderAdapter<?> adapter, int adapterPos) {
     long headerId = adapter.getHeaderId(adapterPos);
 
     if (headerId == StickyHeaderAdapter.NO_HEADER_ID) {
@@ -67,7 +69,7 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
     }
 
     boolean isReverse = isReverseLayout(parent);
-    int     itemCount = ((RecyclerView.Adapter)adapter).getItemCount();
+    int     itemCount = adapter.getItemCount();
 
     if ((isReverse && adapterPos == itemCount - 1 && adapter.getHeaderId(adapterPos) != -1) ||
         (!isReverse && adapterPos == 0))
@@ -78,7 +80,7 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
     int  previous         = adapterPos + (isReverse ? 1 : -1);
     long previousHeaderId = adapter.getHeaderId(previous);
 
-    return previousHeaderId != StickyHeaderAdapter.NO_HEADER_ID && headerId != previousHeaderId;
+    return (previousHeaderId == StickyHeaderAdapter.NO_HEADER_ID) || (headerId != previousHeaderId);
   }
 
   protected @NonNull ViewHolder getHeader(RecyclerView parent, StickyHeaderAdapter adapter, int position) {
@@ -88,9 +90,9 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
     if (headerHolder == null) {
 
       if (key != StickyHeaderAdapter.NO_HEADER_ID) {
-        headerHolder = adapter.onCreateHeaderViewHolder(parent, position);
+        headerHolder = adapter.onCreateHeaderViewHolder(parent, position, type);
         //noinspection unchecked
-        adapter.onBindHeaderViewHolder(headerHolder, position);
+        adapter.onBindHeaderViewHolder(headerHolder, position, type);
       }
 
       if (headerHolder == null) {
@@ -129,16 +131,19 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
       final View child = parent.getChildAt(translatedChildPosition(parent, layoutPos));
 
       final int adapterPos = parent.getChildAdapterPosition(child);
+      if (adapterPos == RecyclerView.NO_POSITION) {
+        continue;
+      }
 
       final long key = adapter.getHeaderId(adapterPos);
       if (key == StickyHeaderAdapter.NO_HEADER_ID) {
         start = layoutPos + 1;
       }
 
-      if (adapterPos != RecyclerView.NO_POSITION && ((layoutPos == start && sticky) || hasHeader(parent, adapter, adapterPos))) {
+      if (((layoutPos == start && sticky) || hasHeader(parent, adapter, adapterPos))) {
         View header = getHeader(parent, adapter, adapterPos).itemView;
         c.save();
-        final int left = child.getLeft();
+        final int left = parent.getLeft();
         final int top = getHeaderTop(parent, child, header, adapterPos, layoutPos);
         c.translate(left, top);
         header.draw(c);
@@ -221,7 +226,7 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
      * @param position position in the adapter
      * @return a view holder for the created view
      */
-    T onCreateHeaderViewHolder(ViewGroup parent, int position);
+    T onCreateHeaderViewHolder(ViewGroup parent, int position, int type);
 
     /**
      * Updates the header view to reflect the header data for the given position.
@@ -229,7 +234,7 @@ public class StickyHeaderDecoration extends RecyclerView.ItemDecoration {
      * @param viewHolder the header view holder
      * @param position   the header's item position
      */
-    void onBindHeaderViewHolder(T viewHolder, int position);
+    void onBindHeaderViewHolder(T viewHolder, int position, int type);
 
     int getItemCount();
   }

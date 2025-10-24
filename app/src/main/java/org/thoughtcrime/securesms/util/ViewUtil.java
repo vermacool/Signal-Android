@@ -20,6 +20,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Resources;
+import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -30,25 +31,41 @@ import android.view.ViewTreeObserver;
 import android.view.animation.AlphaAnimation;
 import android.view.animation.Animation;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.TextView;
 
 import androidx.annotation.IdRes;
 import androidx.annotation.LayoutRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.Px;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.view.ContextThemeWrapper;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.lifecycle.Lifecycle;
 
-import org.thoughtcrime.securesms.util.concurrent.ListenableFuture;
-import org.thoughtcrime.securesms.util.concurrent.SettableFuture;
+import org.signal.core.util.concurrent.ListenableFuture;
+import org.signal.core.util.concurrent.SettableFuture;
 import org.thoughtcrime.securesms.util.views.Stub;
 
 public final class ViewUtil {
 
   private ViewUtil() {
+  }
+
+  public static void setMinimumHeight(@NonNull View view, @Px int minimumHeight) {
+    if (view.getMinimumHeight() != minimumHeight) {
+      view.setMinimumHeight(minimumHeight);
+    }
+  }
+
+  public static void focusAndMoveCursorToEndAndOpenKeyboard(@NonNull EditText input) {
+    int numberLength = input.getText().length();
+    input.setSelection(numberLength, numberLength);
+
+    focusAndShowKeyboard(input);
   }
 
   public static void focusAndShowKeyboard(@NonNull View view) {
@@ -86,6 +103,10 @@ public final class ViewUtil {
     return new Stub<>(parent.findViewById(resId));
   }
 
+  public static <T extends View> Stub<T> findStubById(@NonNull View parent, @IdRes int resId) {
+    return new Stub<>(parent.findViewById(resId));
+  }
+
   private static Animation getAlphaAnimation(float from, float to, int duration) {
     final Animation anim = new AlphaAnimation(from, to);
     anim.setInterpolator(new FastOutSlowInInterpolator());
@@ -103,6 +124,10 @@ public final class ViewUtil {
 
   public static ListenableFuture<Boolean> fadeOut(@NonNull View view, int duration, int visibility) {
     return animateOut(view, getAlphaAnimation(1f, 0f, duration), visibility);
+  }
+
+  public static ListenableFuture<Boolean> animateOut(final @NonNull View view, final @NonNull Animation animation) {
+    return animateOut(view, animation, View.GONE);
   }
 
   public static ListenableFuture<Boolean> animateOut(final @NonNull View view, final @NonNull Animation animation, final int visibility) {
@@ -151,7 +176,7 @@ public final class ViewUtil {
 
   @SuppressLint("RtlHardcoded")
   public static void setTextViewGravityStart(final @NonNull TextView textView, @NonNull Context context) {
-    if (DynamicLanguage.getLayoutDirection(context) == View.LAYOUT_DIRECTION_RTL) {
+    if (isRtl(context)) {
       textView.setGravity(Gravity.RIGHT);
     } else {
       textView.setGravity(Gravity.LEFT);
@@ -159,9 +184,25 @@ public final class ViewUtil {
   }
 
   public static void mirrorIfRtl(View view, Context context) {
-    if (DynamicLanguage.getLayoutDirection(context) == View.LAYOUT_DIRECTION_RTL) {
+    if (isRtl(context)) {
       view.setScaleX(-1.0f);
     }
+  }
+
+  public static boolean isLtr(@NonNull View view) {
+    return isLtr(view.getContext());
+  }
+
+  public static boolean isLtr(@NonNull Context context) {
+    return context.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_LTR;
+  }
+
+  public static boolean isRtl(@NonNull View view) {
+    return isRtl(view.getContext());
+  }
+
+  public static boolean isRtl(@NonNull Context context) {
+    return context.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
   }
 
   public static float pxToDp(float px) {
@@ -196,22 +237,36 @@ public final class ViewUtil {
     }
   }
 
+  public static void setVisibilityIfNonNull(@Nullable View view, int visibility) {
+    if (view != null) {
+      view.setVisibility(visibility);
+    }
+  }
+
   public static int getLeftMargin(@NonNull View view) {
-    if (ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_LTR) {
+    if (isLtr(view)) {
       return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).leftMargin;
     }
     return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).rightMargin;
   }
 
   public static int getRightMargin(@NonNull View view) {
-    if (ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_LTR) {
+    if (isLtr(view)) {
       return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).rightMargin;
     }
     return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).leftMargin;
   }
 
+  public static int getTopMargin(@NonNull View view) {
+    return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).topMargin;
+  }
+
+  public static int getBottomMargin(@NonNull View view) {
+    return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).bottomMargin;
+  }
+
   public static void setLeftMargin(@NonNull View view, int margin) {
-    if (ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_LTR) {
+    if (isLtr(view)) {
       ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).leftMargin = margin;
     } else {
       ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).rightMargin = margin;
@@ -221,7 +276,7 @@ public final class ViewUtil {
   }
 
   public static void setRightMargin(@NonNull View view, int margin) {
-    if (ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_LTR) {
+    if (isLtr(view)) {
       ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).rightMargin = margin;
     } else {
       ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).leftMargin = margin;
@@ -230,9 +285,45 @@ public final class ViewUtil {
     view.requestLayout();
   }
 
-  public static void setTopMargin(@NonNull View view, int margin) {
+  public static void setTopMargin(@NonNull View view, @Px int margin) {
+    setTopMargin(view, margin, true);
+  }
+
+  /**
+   * Sets the top margin of the view and optionally requests a new layout pass.
+   *
+   * @param view            The view to set the margin on
+   * @param margin          The margin to set
+   * @param requestLayout   Whether requestLayout should be invoked on the view
+   */
+  public static void setTopMargin(@NonNull View view, @Px int margin, boolean requestLayout) {
     ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).topMargin = margin;
-    view.requestLayout();
+
+    if (requestLayout) {
+      view.requestLayout();
+    }
+  }
+
+  public static void setBottomMargin(@NonNull View view, @Px int margin) {
+    setBottomMargin(view, margin, true);
+  }
+
+  /**
+   * Sets the bottom margin of the view and optionally requests a new layout pass.
+   *
+   * @param view            The view to set the margin on
+   * @param margin          The margin to set
+   * @param requestLayout   Whether requestLayout should be invoked on the view
+   */
+  public static void setBottomMargin(@NonNull View view, @Px int margin, boolean requestLayout) {
+    ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).bottomMargin = margin;
+    if (requestLayout) {
+      view.requestLayout();
+    }
+  }
+
+  public static int getWidth(@NonNull View view) {
+    return view.getLayoutParams().width;
   }
 
   public static void setPaddingTop(@NonNull View view, int padding) {
@@ -248,7 +339,7 @@ public final class ViewUtil {
   }
 
   public static void setPaddingStart(@NonNull View view, int padding) {
-    if (view.getLayoutDirection() == View.LAYOUT_DIRECTION_LTR) {
+    if (isLtr(view)) {
       view.setPadding(padding, view.getPaddingTop(), view.getPaddingRight(), view.getPaddingBottom());
     } else {
       view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), padding, view.getPaddingBottom());
@@ -256,10 +347,10 @@ public final class ViewUtil {
   }
 
   public static void setPaddingEnd(@NonNull View view, int padding) {
-    if (view.getLayoutDirection() != View.LAYOUT_DIRECTION_LTR) {
-      view.setPadding(padding, view.getPaddingTop(), view.getPaddingRight(), view.getPaddingBottom());
-    } else {
+    if (isLtr(view)) {
       view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), padding, view.getPaddingBottom());
+    } else {
+      view.setPadding(padding, view.getPaddingTop(), view.getPaddingRight(), view.getPaddingBottom());
     }
   }
 
@@ -276,10 +367,33 @@ public final class ViewUtil {
   }
 
   public static int getStatusBarHeight(@NonNull View view) {
-    int result = 0;
-    int resourceId = view.getResources().getIdentifier("status_bar_height", "dimen", "android");
+    final WindowInsetsCompat rootWindowInsets = ViewCompat.getRootWindowInsets(view);
+    if (Build.VERSION.SDK_INT > 29 && rootWindowInsets != null) {
+      return rootWindowInsets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+    } else {
+      int result     = 0;
+      int resourceId = view.getResources().getIdentifier("status_bar_height", "dimen", "android");
+      if (resourceId > 0) {
+        result = view.getResources().getDimensionPixelSize(resourceId);
+      }
+      return result;
+    }
+  }
+
+  public static int getNavigationBarHeight(@NonNull View view) {
+    final WindowInsetsCompat rootWindowInsets = ViewCompat.getRootWindowInsets(view);
+    if (Build.VERSION.SDK_INT > 29 && rootWindowInsets != null) {
+      return rootWindowInsets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+    } else {
+      return getNavigationBarHeight(view.getResources());
+    }
+  }
+
+  public static int getNavigationBarHeight(@NonNull Resources resources) {
+    int result     = 0;
+    int resourceId = resources.getIdentifier("navigation_bar_height", "dimen", "android");
     if (resourceId > 0) {
-      result = view.getResources().getDimensionPixelSize(resourceId);
+      result = resources.getDimensionPixelSize(resourceId);
     }
     return result;
   }

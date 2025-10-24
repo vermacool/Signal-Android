@@ -1,7 +1,7 @@
 package org.thoughtcrime.securesms.logging;
 
 import org.signal.core.util.logging.Log;
-import org.whispersystems.libsignal.logging.SignalProtocolLogger;
+import org.signal.libsignal.protocol.logging.SignalProtocolLogger;
 
 public class CustomSignalProtocolLogger implements SignalProtocolLogger {
   @Override
@@ -20,10 +20,8 @@ public class CustomSignalProtocolLogger implements SignalProtocolLogger {
         Log.w(tag, message);
         break;
       case ERROR:
-        Log.e(tag, message);
-        break;
       case ASSERT:
-        Log.wtf(tag, message);
+        Log.e(tag, message, true);
         break;
     }
   }

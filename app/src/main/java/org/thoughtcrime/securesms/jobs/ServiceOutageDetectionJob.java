@@ -1,12 +1,10 @@
 package org.thoughtcrime.securesms.jobs;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
-import org.greenrobot.eventbus.EventBus;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.BuildConfig;
-import org.thoughtcrime.securesms.events.ReminderUpdateEvent;
-import org.thoughtcrime.securesms.jobmanager.Data;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint;
 import org.thoughtcrime.securesms.transport.RetryLaterException;
@@ -19,7 +17,7 @@ public class ServiceOutageDetectionJob extends BaseJob {
 
   public static final String KEY = "ServiceOutageDetectionJob";
 
-  private static final String TAG = ServiceOutageDetectionJob.class.getSimpleName();
+  private static final String TAG = Log.tag(ServiceOutageDetectionJob.class);
 
   private static final String IP_SUCCESS = "127.0.0.1";
   private static final String IP_FAILURE = "127.0.0.2";
@@ -39,8 +37,8 @@ public class ServiceOutageDetectionJob extends BaseJob {
   }
 
   @Override
-  public @NonNull Data serialize() {
-    return Data.EMPTY;
+  public @Nullable byte[] serialize() {
+    return null;
   }
 
   @Override
@@ -74,7 +72,6 @@ public class ServiceOutageDetectionJob extends BaseJob {
       }
 
       TextSecurePreferences.setLastOutageCheckTime(context, System.currentTimeMillis());
-      EventBus.getDefault().post(new ReminderUpdateEvent());
     } catch (UnknownHostException e) {
       throw new RetryLaterException(e);
     }
@@ -90,12 +87,11 @@ public class ServiceOutageDetectionJob extends BaseJob {
     Log.i(TAG, "Service status check could not complete. Assuming success to avoid false positives due to bad network.");
     TextSecurePreferences.setServiceOutage(context, false);
     TextSecurePreferences.setLastOutageCheckTime(context, System.currentTimeMillis());
-    EventBus.getDefault().post(new ReminderUpdateEvent());
   }
 
   public static final class Factory implements Job.Factory<ServiceOutageDetectionJob> {
     @Override
-    public @NonNull ServiceOutageDetectionJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull ServiceOutageDetectionJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new ServiceOutageDetectionJob(parameters);
     }
   }

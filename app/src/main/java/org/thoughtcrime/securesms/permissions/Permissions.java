@@ -2,7 +2,6 @@ package org.thoughtcrime.securesms.permissions;
 
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -16,14 +15,20 @@ import android.view.WindowManager;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
 
 import com.annimon.stream.Stream;
 import com.annimon.stream.function.Consumer;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.util.BottomSheetUtil;
 import org.thoughtcrime.securesms.util.LRUCache;
 import org.thoughtcrime.securesms.util.ServiceUtil;
 
@@ -35,6 +40,8 @@ import java.util.Map;
 
 public class Permissions {
 
+  private static final String TAG = Log.tag(Permissions.class);
+
   private static final Map<Integer, PermissionsRequest> OUTSTANDING = new LRUCache<>(2);
 
   public static PermissionsBuilder with(@NonNull Activity activity) {
@@ -43,6 +50,10 @@ public class Permissions {
 
   public static PermissionsBuilder with(@NonNull Fragment fragment) {
     return new PermissionsBuilder(new FragmentPermissionObject(fragment));
+  }
+
+  public static boolean isRuntimePermissionsRequired() {
+    return Build.VERSION.SDK_INT >= 23;
   }
 
   public static class PermissionsBuilder {
@@ -61,8 +72,11 @@ public class Permissions {
     private Consumer<List<String>> someDeniedListener;
     private Consumer<List<String>> somePermanentlyDeniedListener;
 
-    private @DrawableRes int[]  rationalDialogHeader;
-    private              String rationaleDialogMessage;
+    private @DrawableRes int[]   rationalDialogHeader;
+    private              String  rationaleDialogMessage;
+    private              String  rationaleDialogTitle;
+    private              String  rationaleDialogDetails;
+    private              boolean rationaleDialogCancelable;
 
     private boolean ifNecesary;
 
@@ -89,13 +103,44 @@ public class Permissions {
     }
 
     public PermissionsBuilder withRationaleDialog(@NonNull String message, @NonNull @DrawableRes int... headers) {
-      this.rationalDialogHeader   = headers;
-      this.rationaleDialogMessage = message;
+      return withRationaleDialog(message, true, headers);
+    }
+
+    public PermissionsBuilder withRationaleDialog(@NonNull String message, boolean cancelable, @NonNull @DrawableRes int... headers) {
+      return withRationaleDialog(message, null, null, cancelable, headers);
+    }
+
+    public PermissionsBuilder withRationaleDialog(@NonNull String title, @NonNull String details, @NonNull @DrawableRes int... headers) {
+      return withRationaleDialog(null, title, details, true, headers);
+    }
+
+    public PermissionsBuilder withRationaleDialog(@NonNull String title, @NonNull String details, boolean cancelable, @NonNull @DrawableRes int... headers) {
+      return withRationaleDialog(null, title, details, cancelable, headers);
+    }
+
+    public PermissionsBuilder withRationaleDialog(@Nullable String message, @Nullable String title, @Nullable String details, boolean cancelable, @NonNull @DrawableRes int... headers) {
+      this.rationalDialogHeader      = headers;
+      this.rationaleDialogMessage    = message;
+      this.rationaleDialogTitle      = title;
+      this.rationaleDialogDetails    = details;
+      this.rationaleDialogCancelable = cancelable;
       return this;
     }
 
     public PermissionsBuilder withPermanentDenialDialog(@NonNull String message) {
-      return onAnyPermanentlyDenied(new SettingsDialogListener(permissionObject.getContext(), message));
+      return withPermanentDenialDialog(message, null);
+    }
+
+    public PermissionsBuilder withPermanentDenialDialog(@NonNull String message, @Nullable Runnable onDialogDismissed) {
+      return withPermanentDenialDialog(message, onDialogDismissed, 0, 0, null);
+    }
+
+    public PermissionsBuilder withPermanentDenialDialog(@NonNull String message, @Nullable Runnable onDialogDismissed, int titleRes, int detailsRes, @Nullable FragmentManager fragmentManager) {
+      return withPermanentDenialDialog(message, onDialogDismissed, titleRes, detailsRes, false, fragmentManager);
+    }
+
+    public PermissionsBuilder withPermanentDenialDialog(@NonNull String message, @Nullable Runnable onDialogDismissed, int titleRes, int detailsRes, boolean useExtended, @Nullable FragmentManager fragmentManager) {
+      return onAnyPermanentlyDenied(new SettingsDialogListener(permissionObject.getContext(), message, onDialogDismissed, titleRes, detailsRes, useExtended, fragmentManager));
     }
 
     public PermissionsBuilder onAllGranted(Runnable allGrantedListener) {
@@ -140,7 +185,8 @@ public class Permissions {
 
       if (ifNecesary && (permissionObject.hasAll(requestedPermissions) || !condition)) {
         executePreGrantedPermissionsRequest(request);
-      } else if (rationaleDialogMessage != null && rationalDialogHeader != null) {
+      } else if ((rationaleDialogMessage != null || (rationaleDialogTitle != null && rationaleDialogDetails != null))
+                 && rationalDialogHeader != null) {
         executePermissionsRequestWithRationale(request);
       } else {
         executePermissionsRequest(request);
@@ -156,12 +202,19 @@ public class Permissions {
 
     @SuppressWarnings("ConstantConditions")
     private void executePermissionsRequestWithRationale(PermissionsRequest request) {
-      RationaleDialog.createFor(permissionObject.getContext(), rationaleDialogMessage, rationalDialogHeader)
-                     .setPositiveButton(R.string.Permissions_continue, (dialog, which) -> executePermissionsRequest(request))
-                     .setNegativeButton(R.string.Permissions_not_now, (dialog, which) -> executeNoPermissionsRequest(request))
-                     .show()
-                     .getWindow()
-                     .setLayout((int)(permissionObject.getWindowWidth() * .75), ViewGroup.LayoutParams.WRAP_CONTENT);
+      MaterialAlertDialogBuilder builder = (rationaleDialogMessage != null)
+                                         ? RationaleDialog.createFor(permissionObject.getContext(), rationaleDialogMessage, rationalDialogHeader)
+                                         : RationaleDialog.createFor(permissionObject.getContext(), rationaleDialogTitle, rationaleDialogDetails, rationalDialogHeader);
+      builder.setPositiveButton(R.string.Permissions_continue, (dialog, which) -> executePermissionsRequest(request))
+             .setNegativeButton(R.string.Permissions_not_now, (dialog, which) -> executeNoPermissionsRequest(request))
+             .setBackgroundInsetTop(0)
+             .setBackgroundInsetBottom(0)
+             .setCancelable(rationaleDialogCancelable);
+      if (rationaleDialogMessage != null) {
+        builder.show().getWindow().setLayout((int)(permissionObject.getWindowWidth() * .75), ViewGroup.LayoutParams.WRAP_CONTENT);
+      } else {
+        builder.show();
+      }
     }
 
     private void executePermissionsRequest(PermissionsRequest request) {
@@ -194,11 +247,26 @@ public class Permissions {
   }
 
   private static void requestPermissions(@NonNull Activity activity, int requestCode, String... permissions) {
-    ActivityCompat.requestPermissions(activity, filterNotGranted(activity, permissions), requestCode);
+    String[] neededPermissions = filterNotGranted(activity, permissions);
+
+    if (neededPermissions.length == 0) {
+      Log.i(TAG, "No permissions needed!");
+      return;
+    }
+
+    ActivityCompat.requestPermissions(activity, neededPermissions, requestCode);
   }
 
   private static void requestPermissions(@NonNull Fragment fragment, int requestCode, String... permissions) {
-    fragment.requestPermissions(filterNotGranted(fragment.getContext(), permissions), requestCode);
+    String[] neededPermissions = filterNotGranted(fragment.requireContext(), permissions);
+
+    if (neededPermissions.length == 0) {
+      Log.i(TAG, "No permissions needed!");
+      return;
+    }
+
+
+    fragment.requestPermissions(neededPermissions, requestCode);
   }
 
   private static String[] filterNotGranted(@NonNull Context context, String... permissions) {
@@ -209,13 +277,13 @@ public class Permissions {
   }
 
   public static boolean hasAny(@NonNull Context context, String... permissions) {
-    return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+    return !isRuntimePermissionsRequired() ||
         Stream.of(permissions).anyMatch(permission -> ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED);
 
   }
 
   public static boolean hasAll(@NonNull Context context, String... permissions) {
-    return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+    return !isRuntimePermissionsRequired() ||
         Stream.of(permissions).allMatch(permission -> ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED);
 
   }
@@ -248,7 +316,7 @@ public class Permissions {
     resultListener.onResult(permissions, grantResults, shouldShowRationaleDialog);
   }
 
-  private static Intent getApplicationSettingsIntent(@NonNull Context context) {
+  public static Intent getApplicationSettingsIntent(@NonNull Context context) {
     Intent intent = new Intent();
     intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
     Uri uri = Uri.fromParts("package", context.getPackageName(), null);
@@ -334,25 +402,48 @@ public class Permissions {
 
   private static class SettingsDialogListener implements Runnable {
 
-    private final WeakReference<Context> context;
-    private final String                 message;
+    private final WeakReference<Context>          context;
+    private final WeakReference<FragmentManager>  fragmentManager;
+    private final Runnable                        onDialogDismissed;
+    private final String                          message;
+    private final int                             titleRes;
+    private final int                             detailsRes;
+    private final boolean                         useBottomSheet;
+    private final boolean                         useExtended;
 
-    SettingsDialogListener(Context context, String message) {
-      this.message = message;
-      this.context = new WeakReference<>(context);
+    SettingsDialogListener(Context context, String message, @Nullable Runnable onDialogDismissed, int titleRes, int detailsRes, boolean useExtended, @Nullable FragmentManager fragmentManager) {
+      this.message           = message;
+      this.context           = new WeakReference<>(context);
+      this.onDialogDismissed = onDialogDismissed;
+      this.fragmentManager   = new WeakReference<>(fragmentManager);
+      this.titleRes          = titleRes;
+      this.detailsRes        = detailsRes;
+      this.useExtended       = useExtended;
+      this.useBottomSheet    = fragmentManager != null;
     }
 
     @Override
     public void run() {
       Context context = this.context.get();
+      FragmentManager fragmentManager = this.fragmentManager.get();
 
       if (context != null) {
-        new AlertDialog.Builder(context)
+        if (useBottomSheet && fragmentManager != null) {
+          PermissionDeniedBottomSheet.showPermissionFragment(titleRes, detailsRes, useExtended).show(fragmentManager, BottomSheetUtil.STANDARD_BOTTOM_SHEET_FRAGMENT_TAG);
+        } else if (!useBottomSheet){
+          new MaterialAlertDialogBuilder(context)
             .setTitle(R.string.Permissions_permission_required)
             .setMessage(message)
+            .setCancelable(false)
             .setPositiveButton(R.string.Permissions_continue, (dialog, which) -> context.startActivity(getApplicationSettingsIntent(context)))
             .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener(d -> {
+              if (onDialogDismissed != null) {
+                onDialogDismissed.run();
+              }
+            })
             .show();
+        }
       }
     }
   }

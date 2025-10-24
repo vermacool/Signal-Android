@@ -1,129 +1,99 @@
 package org.thoughtcrime.securesms.util;
 
+import android.Manifest;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.hardware.Camera.CameraInfo;
 import android.net.Uri;
 import android.os.Build;
-import android.preference.PreferenceManager;
 import android.provider.Settings;
 
 import androidx.annotation.ArrayRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+import androidx.preference.PreferenceManager;
 
 import org.greenrobot.eventbus.EventBus;
+import org.signal.core.util.PendingIntentFlags;
 import org.signal.core.util.logging.Log;
+import org.signal.libsignal.zkgroup.profiles.ProfileKey;
+import org.thoughtcrime.securesms.BuildConfig;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.backup.proto.SharedPreference;
+import org.thoughtcrime.securesms.crypto.ProfileKeyUtil;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.impl.SqlCipherMigrationConstraintObserver;
 import org.thoughtcrime.securesms.keyvalue.SettingsValues;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.lock.RegistrationLockReminders;
+import org.thoughtcrime.securesms.notifications.NotificationChannels;
+import org.thoughtcrime.securesms.notifications.NotificationIds;
 import org.thoughtcrime.securesms.preferences.widgets.NotificationPrivacyPreference;
-import org.whispersystems.libsignal.util.Medium;
-import org.whispersystems.signalservice.api.util.UuidUtil;
+import org.thoughtcrime.securesms.recipients.Recipient;
+import org.thoughtcrime.securesms.registration.ui.RegistrationActivity;
 
-import java.io.IOException;
-import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 
 public class TextSecurePreferences {
 
-  private static final String TAG = TextSecurePreferences.class.getSimpleName();
+  private static final String TAG = Log.tag(TextSecurePreferences.class);
 
-  public  static final String IDENTITY_PREF                    = "pref_choose_identity";
-  public  static final String CHANGE_PASSPHRASE_PREF           = "pref_change_passphrase";
-  public  static final String DISABLE_PASSPHRASE_PREF          = "pref_disable_passphrase";
   public  static final String THEME_PREF                       = "pref_theme";
   public  static final String LANGUAGE_PREF                    = "pref_language";
-  private static final String MMSC_CUSTOM_HOST_PREF            = "pref_apn_mmsc_custom_host";
-  public  static final String MMSC_HOST_PREF                   = "pref_apn_mmsc_host";
-  private static final String MMSC_CUSTOM_PROXY_PREF           = "pref_apn_mms_custom_proxy";
-  public  static final String MMSC_PROXY_HOST_PREF             = "pref_apn_mms_proxy";
-  private static final String MMSC_CUSTOM_PROXY_PORT_PREF      = "pref_apn_mms_custom_proxy_port";
-  public  static final String MMSC_PROXY_PORT_PREF             = "pref_apn_mms_proxy_port";
-  private static final String MMSC_CUSTOM_USERNAME_PREF        = "pref_apn_mmsc_custom_username";
-  public  static final String MMSC_USERNAME_PREF               = "pref_apn_mmsc_username";
-  private static final String MMSC_CUSTOM_PASSWORD_PREF        = "pref_apn_mmsc_custom_password";
-  public  static final String MMSC_PASSWORD_PREF               = "pref_apn_mmsc_password";
   public  static final String ENABLE_MANUAL_MMS_PREF           = "pref_enable_manual_mms";
 
   private static final String LAST_VERSION_CODE_PREF           = "last_version_code";
-  private static final String LAST_EXPERIENCE_VERSION_PREF     = "last_experience_version_code";
-  private static final String EXPERIENCE_DISMISSED_PREF        = "experience_dismissed";
   public  static final String RINGTONE_PREF                    = "pref_key_ringtone";
   public  static final String VIBRATE_PREF                     = "pref_key_vibrate";
   private static final String NOTIFICATION_PREF                = "pref_key_enable_notifications";
   public  static final String LED_COLOR_PREF                   = "pref_led_color";
   public  static final String LED_BLINK_PREF                   = "pref_led_blink";
   private static final String LED_BLINK_PREF_CUSTOM            = "pref_led_blink_custom";
-  public  static final String ALL_MMS_PREF                     = "pref_all_mms";
-  public  static final String ALL_SMS_PREF                     = "pref_all_sms";
-  public  static final String PASSPHRASE_TIMEOUT_INTERVAL_PREF = "pref_timeout_interval";
-  public  static final String PASSPHRASE_TIMEOUT_PREF          = "pref_timeout_passphrase";
   public  static final String SCREEN_SECURITY_PREF             = "pref_screen_security";
   private static final String ENTER_SENDS_PREF                 = "pref_enter_sends";
-  private static final String ENTER_PRESENT_PREF               = "pref_enter_key";
   private static final String SMS_DELIVERY_REPORT_PREF         = "pref_delivery_report_sms";
-  public  static final String MMS_USER_AGENT                   = "pref_mms_user_agent";
-  private static final String MMS_CUSTOM_USER_AGENT            = "pref_custom_mms_user_agent";
-  private static final String LOCAL_NUMBER_PREF                = "pref_local_number";
-  private static final String LOCAL_UUID_PREF                  = "pref_local_uuid";
-  private static final String LOCAL_USERNAME_PREF              = "pref_local_username";
-  public  static final String REGISTERED_GCM_PREF              = "pref_gcm_registered";
-  private static final String GCM_PASSWORD_PREF                = "pref_gcm_password";
-  private static final String SEEN_WELCOME_SCREEN_PREF         = "pref_seen_welcome_screen";
   private static final String PROMPTED_PUSH_REGISTRATION_PREF  = "pref_prompted_push_registration";
   private static final String PROMPTED_OPTIMIZE_DOZE_PREF      = "pref_prompted_optimize_doze";
-  private static final String SIGNALING_KEY_PREF               = "pref_signaling_key";
   private static final String DIRECTORY_FRESH_TIME_PREF        = "pref_directory_refresh_time";
   private static final String UPDATE_APK_REFRESH_TIME_PREF     = "pref_update_apk_refresh_time";
-  private static final String UPDATE_APK_DOWNLOAD_ID           = "pref_update_apk_download_id";
-  private static final String UPDATE_APK_DIGEST                = "pref_update_apk_digest";
   private static final String SIGNED_PREKEY_ROTATION_TIME_PREF = "pref_signed_pre_key_rotation_time";
 
   private static final String IN_THREAD_NOTIFICATION_PREF      = "pref_key_inthread_notifications";
   private static final String SHOW_INVITE_REMINDER_PREF        = "pref_show_invite_reminder";
   public  static final String MESSAGE_BODY_TEXT_SIZE_PREF      = "pref_message_body_text_size";
 
-  private static final String LOCAL_REGISTRATION_ID_PREF       = "pref_local_registration_id";
-  private static final String SIGNED_PREKEY_REGISTERED_PREF    = "pref_signed_prekey_registered";
   private static final String WIFI_SMS_PREF                    = "pref_wifi_sms";
 
-  private static final String GCM_DISABLED_PREF                = "pref_gcm_disabled";
-  private static final String GCM_REGISTRATION_ID_PREF         = "pref_gcm_registration_id";
-  private static final String GCM_REGISTRATION_ID_VERSION_PREF = "pref_gcm_registration_id_version";
-  private static final String GCM_REGISTRATION_ID_TIME_PREF    = "pref_gcm_registration_id_last_set_time";
-  private static final String WEBSOCKET_REGISTERED_PREF        = "pref_websocket_registered";
   private static final String RATING_LATER_PREF                = "pref_rating_later";
   private static final String RATING_ENABLED_PREF              = "pref_rating_enabled";
-  private static final String SIGNED_PREKEY_FAILURE_COUNT_PREF = "pref_signed_prekey_failure_count";
 
   public  static final String REPEAT_ALERTS_PREF               = "pref_repeat_alerts";
   public  static final String NOTIFICATION_PRIVACY_PREF        = "pref_notification_privacy";
   public  static final String NOTIFICATION_PRIORITY_PREF       = "pref_notification_priority";
   public  static final String NEW_CONTACTS_NOTIFICATIONS       = "pref_enable_new_contacts_notifications";
-  public  static final String WEBRTC_CALLING_PREF              = "pref_webrtc_calling";
 
   public  static final String MEDIA_DOWNLOAD_MOBILE_PREF       = "pref_media_download_mobile";
   public  static final String MEDIA_DOWNLOAD_WIFI_PREF         = "pref_media_download_wifi";
   public  static final String MEDIA_DOWNLOAD_ROAMING_PREF      = "pref_media_download_roaming";
 
-  public  static final String CALL_BANDWIDTH_PREF              = "pref_data_call_bandwidth";
-
   public  static final String SYSTEM_EMOJI_PREF                = "pref_system_emoji";
   private static final String MULTI_DEVICE_PROVISIONED_PREF    = "pref_multi_device";
   public  static final String DIRECT_CAPTURE_CAMERA_ID         = "pref_direct_capture_camera_id";
-  private static final String ALWAYS_RELAY_CALLS_PREF          = "pref_turn_only";
-  private static final String PROFILE_NAME_PREF                = "pref_profile_name";
-  private static final String PROFILE_AVATAR_ID_PREF           = "pref_profile_avatar_id";
+  public  static final String ALWAYS_RELAY_CALLS_PREF          = "pref_turn_only";
   public  static final String READ_RECEIPTS_PREF               = "pref_read_receipts";
   public  static final String INCOGNITO_KEYBORAD_PREF          = "pref_incognito_keyboard";
-  private static final String UNAUTHORIZED_RECEIVED            = "pref_unauthorized_received";
+  public  static final String UNAUTHORIZED_RECEIVED            = "pref_unauthorized_received";
   private static final String SUCCESSFUL_DIRECTORY_PREF        = "pref_successful_directory";
 
   private static final String DATABASE_ENCRYPTED_SECRET     = "pref_database_encrypted_secret";
@@ -136,32 +106,21 @@ public class TextSecurePreferences {
   public static final String CALL_RINGTONE_PREF      = "pref_call_ringtone";
   public static final String CALL_VIBRATE_PREF       = "pref_call_vibrate";
 
-  private static final String NEXT_PRE_KEY_ID          = "pref_next_pre_key_id";
-  private static final String ACTIVE_SIGNED_PRE_KEY_ID = "pref_active_signed_pre_key_id";
-  private static final String NEXT_SIGNED_PRE_KEY_ID   = "pref_next_signed_pre_key_id";
-
   public  static final String BACKUP                      = "pref_backup";
   public  static final String BACKUP_ENABLED              = "pref_backup_enabled";
   private static final String BACKUP_PASSPHRASE           = "pref_backup_passphrase";
   private static final String ENCRYPTED_BACKUP_PASSPHRASE = "pref_encrypted_backup_passphrase";
   private static final String BACKUP_TIME                 = "pref_backup_next_time";
 
-  public static final String SCREEN_LOCK         = "pref_android_screen_lock";
-  public static final String SCREEN_LOCK_TIMEOUT = "pref_android_screen_lock_timeout";
-
   @Deprecated
   public static final  String REGISTRATION_LOCK_PREF_V1                = "pref_registration_lock";
   @Deprecated
   private static final String REGISTRATION_LOCK_PIN_PREF_V1            = "pref_registration_lock_pin";
 
-  public static final  String REGISTRATION_LOCK_PREF_V2                = "pref_registration_lock_v2";
-
   private static final String REGISTRATION_LOCK_LAST_REMINDER_TIME_POST_KBS = "pref_registration_lock_last_reminder_time_post_kbs";
   private static final String REGISTRATION_LOCK_NEXT_REMINDER_INTERVAL      = "pref_registration_lock_next_reminder_interval";
 
-  public  static final String SIGNAL_PIN_CHANGE = "pref_kbs_change";
-
-  private static final String SERVICE_OUTAGE         = "pref_service_outage";
+  public  static final String SERVICE_OUTAGE         = "pref_service_outage";
   private static final String LAST_OUTAGE_CHECK_TIME = "pref_last_outage_check_time";
 
   private static final String LAST_FULL_CONTACT_SYNC_TIME = "pref_last_full_contact_sync_time";
@@ -184,15 +143,10 @@ public class TextSecurePreferences {
 
   public static final String LINK_PREVIEWS = "pref_link_previews";
 
-  private static final String GIF_GRID_LAYOUT = "pref_gif_grid_layout";
-
   private static final String SEEN_STICKER_INTRO_TOOLTIP = "pref_seen_sticker_intro_tooltip";
 
   private static final String MEDIA_KEYBOARD_MODE = "pref_media_keyboard_mode";
-
-  private static final String VIEW_ONCE_TOOLTIP_SEEN = "pref_revealable_message_tooltip_seen";
-
-  private static final String SEEN_CAMERA_FIRST_TOOLTIP = "pref_seen_camera_first_tooltip";
+  public  static final String RECENT_STORAGE_KEY  = "pref_recent_emoji2";
 
   private static final String JOB_MANAGER_VERSION = "pref_job_manager_version";
 
@@ -204,29 +158,113 @@ public class TextSecurePreferences {
 
   private static final String HAS_SEEN_VIDEO_RECORDING_TOOLTIP = "camerax.fragment.has.dismissed.video.recording.tooltip";
 
-  private static final String STORAGE_MANIFEST_VERSION = "pref_storage_manifest_version";
+  private static final String[] booleanPreferencesToBackup = {SCREEN_SECURITY_PREF,
+                                                              INCOGNITO_KEYBORAD_PREF,
+                                                              ALWAYS_RELAY_CALLS_PREF,
+                                                              READ_RECEIPTS_PREF,
+                                                              TYPING_INDICATORS,
+                                                              SHOW_UNIDENTIFIED_DELIVERY_INDICATORS,
+                                                              UNIVERSAL_UNIDENTIFIED_ACCESS,
+                                                              NOTIFICATION_PREF,
+                                                              VIBRATE_PREF,
+                                                              IN_THREAD_NOTIFICATION_PREF,
+                                                              CALL_NOTIFICATIONS_PREF,
+                                                              CALL_VIBRATE_PREF,
+                                                              NEW_CONTACTS_NOTIFICATIONS,
+                                                              SHOW_INVITE_REMINDER_PREF,
+                                                              SYSTEM_EMOJI_PREF,
+                                                              ENTER_SENDS_PREF};
 
-  private static final String ARGON2_TESTED = "argon2_tested";
+  private static final String[] stringPreferencesToBackup = {LED_COLOR_PREF,
+                                                             LED_BLINK_PREF,
+                                                             REPEAT_ALERTS_PREF,
+                                                             NOTIFICATION_PRIVACY_PREF,
+                                                             THEME_PREF,
+                                                             LANGUAGE_PREF,
+                                                             MESSAGE_BODY_TEXT_SIZE_PREF};
 
-  public static boolean isScreenLockEnabled(@NonNull Context context) {
-    return getBooleanPreference(context, SCREEN_LOCK, false);
+  private static final String[] stringSetPreferencesToBackup = {MEDIA_DOWNLOAD_MOBILE_PREF,
+                                                                MEDIA_DOWNLOAD_WIFI_PREF,
+                                                                MEDIA_DOWNLOAD_ROAMING_PREF};
+
+  private static volatile SharedPreferences preferences = null;
+
+  public static long getPreferencesToSaveToBackupCount(@NonNull Context context) {
+    SharedPreferences preferences = getSharedPreferences(context);
+    long              count       = 0;
+
+    for (String booleanPreference : booleanPreferencesToBackup) {
+      if (preferences.contains(booleanPreference)) {
+        count++;
+      }
+    }
+
+    for (String stringPreference : stringPreferencesToBackup) {
+      if (preferences.contains(stringPreference)) {
+        count++;
+      }
+    }
+
+    for (String stringSetPreference : stringSetPreferencesToBackup) {
+      if (preferences.contains(stringSetPreference)) {
+        count++;
+      }
+    }
+
+    return count;
   }
 
-  public static void setScreenLockEnabled(@NonNull Context context, boolean value) {
-    setBooleanPreference(context, SCREEN_LOCK, value);
+  public static List<SharedPreference> getPreferencesToSaveToBackup(@NonNull Context context) {
+    SharedPreferences      preferences  = getSharedPreferences(context);
+    List<SharedPreference> backupProtos = new ArrayList<>();
+    String                 defaultFile  = context.getPackageName() + "_preferences";
+
+    for (String booleanPreference : booleanPreferencesToBackup) {
+      if (preferences.contains(booleanPreference)) {
+        backupProtos.add(new SharedPreference.Builder()
+                                             .file_(defaultFile)
+                                             .key(booleanPreference)
+                                             .booleanValue(preferences.getBoolean(booleanPreference, false))
+                                             .build());
+      }
+    }
+
+    for (String stringPreference : stringPreferencesToBackup) {
+      if (preferences.contains(stringPreference)) {
+        backupProtos.add(new SharedPreference.Builder()
+                                             .file_(defaultFile)
+                                             .key(stringPreference)
+                                             .value_(preferences.getString(stringPreference, null))
+                                             .build());
+      }
+    }
+
+    for (String stringSetPreference : stringSetPreferencesToBackup) {
+      if (preferences.contains(stringSetPreference)) {
+        backupProtos.add(new SharedPreference.Builder()
+                                             .file_(defaultFile)
+                                             .key(stringSetPreference)
+                                             .isStringSetValue(true)
+                                             .stringSetValue(new ArrayList<>(preferences.getStringSet(stringSetPreference, Collections.emptySet())))
+                                             .build());
+      }
+    }
+
+    return backupProtos;
   }
 
-  public static long getScreenLockTimeout(@NonNull Context context) {
-    return getLongPreference(context, SCREEN_LOCK_TIMEOUT, 0);
+  public static void onPostBackupRestore(@NonNull Context context) {
+    if (NotificationChannels.supported()) {
+      NotificationChannels.getInstance().updateMessageVibrate(SignalStore.settings().isMessageVibrateEnabled());
+    }
   }
 
-  public static void setScreenLockTimeout(@NonNull Context context, long value) {
-    setLongPreference(context, SCREEN_LOCK_TIMEOUT, value);
+  public static void registerListener(@NonNull Context context, SharedPreferences.OnSharedPreferenceChangeListener listener) {
+    getSharedPreferences(context).registerOnSharedPreferenceChangeListener(listener);
   }
 
-  public static boolean isV1RegistrationLockEnabled(@NonNull Context context) {
-    //noinspection deprecation
-    return getBooleanPreference(context, REGISTRATION_LOCK_PREF_V1, false);
+  public static void unregisterListener(@NonNull Context context, SharedPreferences.OnSharedPreferenceChangeListener listener) {
+    getSharedPreferences(context).unregisterOnSharedPreferenceChangeListener(listener);
   }
 
   /**
@@ -245,14 +283,6 @@ public class TextSecurePreferences {
   public static @Nullable String getDeprecatedV1RegistrationLockPin(@NonNull Context context) {
     //noinspection deprecation
     return getStringPreference(context, REGISTRATION_LOCK_PIN_PREF_V1, null);
-  }
-
-  public static void clearRegistrationLockV1(@NonNull Context context) {
-    //noinspection deprecation
-    PreferenceManager.getDefaultSharedPreferences(context)
-                     .edit()
-                     .remove(REGISTRATION_LOCK_PIN_PREF_V1)
-                     .apply();
   }
 
   /**
@@ -296,10 +326,7 @@ public class TextSecurePreferences {
     return getStringPreference(context, ENCRYPTED_BACKUP_PASSPHRASE, null);
   }
 
-  public static void setBackupEnabled(@NonNull Context context, boolean value) {
-    setBooleanPreference(context, BACKUP_ENABLED, value);
-  }
-
+  @Deprecated
   public static boolean isBackupEnabled(@NonNull Context context) {
     return getBooleanPreference(context, BACKUP_ENABLED, false);
   }
@@ -310,30 +337,6 @@ public class TextSecurePreferences {
 
   public static long getNextBackupTime(@NonNull Context context) {
     return getLongPreference(context, BACKUP_TIME, -1);
-  }
-
-  public static int getNextPreKeyId(@NonNull Context context) {
-    return getIntegerPreference(context, NEXT_PRE_KEY_ID, new SecureRandom().nextInt(Medium.MAX_VALUE));
-  }
-
-  public static void setNextPreKeyId(@NonNull Context context, int value) {
-    setIntegerPrefrence(context, NEXT_PRE_KEY_ID, value);
-  }
-
-  public static int getNextSignedPreKeyId(@NonNull Context context) {
-    return getIntegerPreference(context, NEXT_SIGNED_PRE_KEY_ID, new SecureRandom().nextInt(Medium.MAX_VALUE));
-  }
-
-  public static void setNextSignedPreKeyId(@NonNull Context context, int value) {
-    setIntegerPrefrence(context, NEXT_SIGNED_PRE_KEY_ID, value);
-  }
-
-  public static int getActiveSignedPreKeyId(@NonNull Context context) {
-    return getIntegerPreference(context, ACTIVE_SIGNED_PRE_KEY_ID, -1);
-  }
-
-  public static void setActiveSignedPreKeyId(@NonNull Context context, int value) {
-    setIntegerPrefrence(context, ACTIVE_SIGNED_PRE_KEY_ID, value);;
   }
 
   public static void setNeedsSqlCipherMigration(@NonNull Context context, boolean value) {
@@ -386,10 +389,20 @@ public class TextSecurePreferences {
   }
 
   public static void setUnauthorizedReceived(Context context, boolean value) {
+    boolean previous = isUnauthorizedReceived(context);
     setBooleanPreference(context, UNAUTHORIZED_RECEIVED, value);
+
+    if (previous != value) {
+      Recipient.self().live().refresh();
+
+      if (value) {
+        notifyUnregisteredReceived(context);
+        clearLocalCredentials(context);
+      }
+    }
   }
 
-  public static boolean isUnauthorizedRecieved(Context context) {
+  public static boolean isUnauthorizedReceived(Context context) {
     return getBooleanPreference(context, UNAUTHORIZED_RECEIVED, false);
   }
 
@@ -413,49 +426,24 @@ public class TextSecurePreferences {
     setBooleanPreference(context, TYPING_INDICATORS, enabled);
   }
 
-  /**
-   * Only kept so that we can avoid showing the megaphone for the new link previews setting
-   * ({@link SettingsValues#isLinkPreviewsEnabled()}) when users upgrade. This can be removed after
-   * we stop showing the link previews megaphone.
-   */
-  public static boolean wereLinkPreviewsEnabled(Context context) {
-    return getBooleanPreference(context, LINK_PREVIEWS, true);
-  }
-
-  public static boolean isGifSearchInGridLayout(Context context) {
-    return getBooleanPreference(context, GIF_GRID_LAYOUT, false);
-  }
-
-  public static void setIsGifSearchInGridLayout(Context context, boolean isGrid) {
-    setBooleanPreference(context, GIF_GRID_LAYOUT, isGrid);
-  }
-
   public static int getNotificationPriority(Context context) {
-    return Integer.valueOf(getStringPreference(context, NOTIFICATION_PRIORITY_PREF, String.valueOf(NotificationCompat.PRIORITY_HIGH)));
+    try {
+      return Integer.parseInt(getStringPreference(context, NOTIFICATION_PRIORITY_PREF, String.valueOf(NotificationCompat.PRIORITY_HIGH)));
+    } catch (ClassCastException e) {
+      return getIntegerPreference(context, NOTIFICATION_PRIORITY_PREF, NotificationCompat.PRIORITY_HIGH);
+    }
   }
 
+  /**
+   * @deprecated Use {@link SettingsValues#getMessageFontSize()} via {@link org.thoughtcrime.securesms.keyvalue.SignalStore} instead.
+   */
+  @Deprecated
   public static int getMessageBodyTextSize(Context context) {
-    return Integer.valueOf(getStringPreference(context, MESSAGE_BODY_TEXT_SIZE_PREF, "16"));
+    return Integer.parseInt(getStringPreference(context, MESSAGE_BODY_TEXT_SIZE_PREF, "16"));
   }
 
   public static boolean isTurnOnly(Context context) {
     return getBooleanPreference(context, ALWAYS_RELAY_CALLS_PREF, false);
-  }
-
-  public static boolean isFcmDisabled(Context context) {
-    return getBooleanPreference(context, GCM_DISABLED_PREF, false);
-  }
-
-  public static void setFcmDisabled(Context context, boolean disabled) {
-    setBooleanPreference(context, GCM_DISABLED_PREF, disabled);
-  }
-
-  public static boolean isWebrtcCallingEnabled(Context context) {
-    return getBooleanPreference(context, WEBRTC_CALLING_PREF, false);
-  }
-
-  public static void setWebrtcCallingEnabled(Context context, boolean enabled) {
-    setBooleanPreference(context, WEBRTC_CALLING_PREF, enabled);
   }
 
   public static void setDirectCaptureCameraId(Context context, int value) {
@@ -467,32 +455,13 @@ public class TextSecurePreferences {
     return getIntegerPreference(context, DIRECT_CAPTURE_CAMERA_ID, CameraInfo.CAMERA_FACING_FRONT);
   }
 
-  public static void setMultiDevice(Context context, boolean value) {
-    setBooleanPreference(context, MULTI_DEVICE_PROVISIONED_PREF, value);
-  }
-
-  public static boolean isMultiDevice(Context context) {
-    return getBooleanPreference(context, MULTI_DEVICE_PROVISIONED_PREF, false);
-  }
-
-  public static void setSignedPreKeyFailureCount(Context context, int value) {
-    setIntegerPrefrence(context, SIGNED_PREKEY_FAILURE_COUNT_PREF, value);
-  }
-
-  public static int getSignedPreKeyFailureCount(Context context) {
-    return getIntegerPreference(context, SIGNED_PREKEY_FAILURE_COUNT_PREF, 0);
-  }
-
+  @Deprecated
   public static NotificationPrivacyPreference getNotificationPrivacy(Context context) {
     return new NotificationPrivacyPreference(getStringPreference(context, NOTIFICATION_PRIVACY_PREF, "all"));
   }
 
-  public static void setNewContactsNotificationEnabled(Context context, boolean isEnabled) {
-    setBooleanPreference(context, NEW_CONTACTS_NOTIFICATIONS, isEnabled);
-  }
-
   public static boolean isNewContactsNotificationEnabled(Context context) {
-    return getBooleanPreference(context, NEW_CONTACTS_NOTIFICATIONS, true);
+    return getBooleanPreference(context, NEW_CONTACTS_NOTIFICATIONS, false);
   }
 
   public static long getRatingLaterTimestamp(Context context) {
@@ -511,18 +480,12 @@ public class TextSecurePreferences {
     setBooleanPreference(context, RATING_ENABLED_PREF, enabled);
   }
 
-  public static boolean isWebsocketRegistered(Context context) {
-    return getBooleanPreference(context, WEBSOCKET_REGISTERED_PREF, false);
-  }
-
-  public static void setWebsocketRegistered(Context context, boolean registered) {
-    setBooleanPreference(context, WEBSOCKET_REGISTERED_PREF, registered);
-  }
-
+  @Deprecated
   public static boolean isWifiSmsEnabled(Context context) {
     return getBooleanPreference(context, WIFI_SMS_PREF, false);
   }
 
+  @Deprecated
   public static int getRepeatAlertsCount(Context context) {
     try {
       return Integer.parseInt(getStringPreference(context, REPEAT_ALERTS_PREF, "0"));
@@ -532,53 +495,7 @@ public class TextSecurePreferences {
     }
   }
 
-  public static void setRepeatAlertsCount(Context context, int count) {
-    setStringPreference(context, REPEAT_ALERTS_PREF, String.valueOf(count));
-  }
-
-  public static boolean isSignedPreKeyRegistered(Context context) {
-    return getBooleanPreference(context, SIGNED_PREKEY_REGISTERED_PREF, false);
-  }
-
-  public static void setSignedPreKeyRegistered(Context context, boolean value) {
-    setBooleanPreference(context, SIGNED_PREKEY_REGISTERED_PREF, value);
-  }
-
-  public static void setFcmToken(Context context, String registrationId) {
-    setStringPreference(context, GCM_REGISTRATION_ID_PREF, registrationId);
-    setIntegerPrefrence(context, GCM_REGISTRATION_ID_VERSION_PREF, Util.getCanonicalVersionCode());
-  }
-
-  public static String getFcmToken(Context context) {
-    int storedRegistrationIdVersion = getIntegerPreference(context, GCM_REGISTRATION_ID_VERSION_PREF, 0);
-
-    if (storedRegistrationIdVersion != Util.getCanonicalVersionCode()) {
-      return null;
-    } else {
-      return getStringPreference(context, GCM_REGISTRATION_ID_PREF, null);
-    }
-  }
-
-  public static long getFcmTokenLastSetTime(Context context) {
-    return getLongPreference(context, GCM_REGISTRATION_ID_TIME_PREF, 0);
-  }
-
-  public static void setFcmTokenLastSetTime(Context context, long timestamp) {
-    setLongPreference(context, GCM_REGISTRATION_ID_TIME_PREF, timestamp);
-  }
-
-  public static boolean isSmsEnabled(Context context) {
-    return Util.isDefaultSmsProvider(context);
-  }
-
-  public static int getLocalRegistrationId(Context context) {
-    return getIntegerPreference(context, LOCAL_REGISTRATION_ID_PREF, 0);
-  }
-
-  public static void setLocalRegistrationId(Context context, int registrationId) {
-    setIntegerPrefrence(context, LOCAL_REGISTRATION_ID_PREF, registrationId);
-  }
-
+  @Deprecated
   public static boolean isInThreadNotifications(Context context) {
     return getBooleanPreference(context, IN_THREAD_NOTIFICATION_PREF, true);
   }
@@ -607,10 +524,6 @@ public class TextSecurePreferences {
     setBooleanPreference(context, UNIDENTIFIED_DELIVERY_ENABLED, enabled);
   }
 
-  public static boolean isUnidentifiedDeliveryEnabled(Context context) {
-    return getBooleanPreference(context, UNIDENTIFIED_DELIVERY_ENABLED, true);
-  }
-
   public static long getSignedPreKeyRotationTime(Context context) {
     return getLongPreference(context, SIGNED_PREKEY_ROTATION_TIME_PREF, 0L);
   }
@@ -635,164 +548,9 @@ public class TextSecurePreferences {
     setLongPreference(context, UPDATE_APK_REFRESH_TIME_PREF, value);
   }
 
-  public static void setUpdateApkDownloadId(Context context, long value) {
-    setLongPreference(context, UPDATE_APK_DOWNLOAD_ID, value);
-  }
-
-  public static long getUpdateApkDownloadId(Context context) {
-    return getLongPreference(context, UPDATE_APK_DOWNLOAD_ID, -1);
-  }
-
-  public static void setUpdateApkDigest(Context context, String value) {
-    setStringPreference(context, UPDATE_APK_DIGEST, value);
-  }
-
-  public static String getUpdateApkDigest(Context context) {
-    return getStringPreference(context, UPDATE_APK_DIGEST, null);
-  }
-
-  public static String getLocalNumber(Context context) {
-    return getStringPreference(context, LOCAL_NUMBER_PREF, null);
-  }
-
-  public static void setLocalNumber(Context context, String localNumber) {
-    setStringPreference(context, LOCAL_NUMBER_PREF, localNumber);
-  }
-
-  public static UUID getLocalUuid(Context context) {
-    return UuidUtil.parseOrNull(getStringPreference(context, LOCAL_UUID_PREF, null));
-  }
-
-  public static void setLocalUuid(Context context, UUID uuid) {
-    setStringPreference(context, LOCAL_UUID_PREF, uuid.toString());
-  }
-
-  public static String getPushServerPassword(Context context) {
-    return getStringPreference(context, GCM_PASSWORD_PREF, null);
-  }
-
-  public static void setPushServerPassword(Context context, String password) {
-    setStringPreference(context, GCM_PASSWORD_PREF, password);
-  }
-
-  public static String getSignalingKey(Context context) {
-    return getStringPreference(context, SIGNALING_KEY_PREF, null);
-  }
-
-  public static boolean isEnterImeKeyEnabled(Context context) {
-    return getBooleanPreference(context, ENTER_PRESENT_PREF, false);
-  }
-
+  @Deprecated
   public static boolean isEnterSendsEnabled(Context context) {
     return getBooleanPreference(context, ENTER_SENDS_PREF, false);
-  }
-
-  public static boolean isPasswordDisabled(Context context) {
-    return getBooleanPreference(context, DISABLE_PASSPHRASE_PREF, false);
-  }
-
-  public static void setPasswordDisabled(Context context, boolean disabled) {
-    setBooleanPreference(context, DISABLE_PASSPHRASE_PREF, disabled);
-  }
-
-  public static boolean getUseCustomMmsc(Context context) {
-    boolean legacy = TextSecurePreferences.isLegacyUseLocalApnsEnabled(context);
-    return getBooleanPreference(context, MMSC_CUSTOM_HOST_PREF, legacy);
-  }
-
-  public static void setUseCustomMmsc(Context context, boolean value) {
-    setBooleanPreference(context, MMSC_CUSTOM_HOST_PREF, value);
-  }
-
-  public static String getMmscUrl(Context context) {
-    return getStringPreference(context, MMSC_HOST_PREF, "");
-  }
-
-  public static void setMmscUrl(Context context, String mmsc) {
-    setStringPreference(context, MMSC_HOST_PREF, mmsc);
-  }
-
-  public static boolean getUseCustomMmscProxy(Context context) {
-    boolean legacy = TextSecurePreferences.isLegacyUseLocalApnsEnabled(context);
-    return getBooleanPreference(context, MMSC_CUSTOM_PROXY_PREF, legacy);
-  }
-
-  public static void setUseCustomMmscProxy(Context context, boolean value) {
-    setBooleanPreference(context, MMSC_CUSTOM_PROXY_PREF, value);
-  }
-
-  public static String getMmscProxy(Context context) {
-    return getStringPreference(context, MMSC_PROXY_HOST_PREF, "");
-  }
-
-  public static void setMmscProxy(Context context, String value) {
-    setStringPreference(context, MMSC_PROXY_HOST_PREF, value);
-  }
-
-  public static boolean getUseCustomMmscProxyPort(Context context) {
-    boolean legacy = TextSecurePreferences.isLegacyUseLocalApnsEnabled(context);
-    return getBooleanPreference(context, MMSC_CUSTOM_PROXY_PORT_PREF, legacy);
-  }
-
-  public static void setUseCustomMmscProxyPort(Context context, boolean value) {
-    setBooleanPreference(context, MMSC_CUSTOM_PROXY_PORT_PREF, value);
-  }
-
-  public static String getMmscProxyPort(Context context) {
-    return getStringPreference(context, MMSC_PROXY_PORT_PREF, "");
-  }
-
-  public static void setMmscProxyPort(Context context, String value) {
-    setStringPreference(context, MMSC_PROXY_PORT_PREF, value);
-  }
-
-  public static boolean getUseCustomMmscUsername(Context context) {
-    boolean legacy = TextSecurePreferences.isLegacyUseLocalApnsEnabled(context);
-    return getBooleanPreference(context, MMSC_CUSTOM_USERNAME_PREF, legacy);
-  }
-
-  public static void setUseCustomMmscUsername(Context context, boolean value) {
-    setBooleanPreference(context, MMSC_CUSTOM_USERNAME_PREF, value);
-  }
-
-  public static String getMmscUsername(Context context) {
-    return getStringPreference(context, MMSC_USERNAME_PREF, "");
-  }
-
-  public static void setMmscUsername(Context context, String value) {
-    setStringPreference(context, MMSC_USERNAME_PREF, value);
-  }
-
-  public static boolean getUseCustomMmscPassword(Context context) {
-    boolean legacy = TextSecurePreferences.isLegacyUseLocalApnsEnabled(context);
-    return getBooleanPreference(context, MMSC_CUSTOM_PASSWORD_PREF, legacy);
-  }
-
-  public static void setUseCustomMmscPassword(Context context, boolean value) {
-    setBooleanPreference(context, MMSC_CUSTOM_PASSWORD_PREF, value);
-  }
-
-  public static String getMmscPassword(Context context) {
-    return getStringPreference(context, MMSC_PASSWORD_PREF, "");
-  }
-
-  public static void setMmscPassword(Context context, String value) {
-    setStringPreference(context, MMSC_PASSWORD_PREF, value);
-  }
-
-  public static String getMmsUserAgent(Context context, String defaultUserAgent) {
-    boolean useCustom = getBooleanPreference(context, MMS_CUSTOM_USER_AGENT, false);
-
-    if (useCustom) return getStringPreference(context, MMS_USER_AGENT, defaultUserAgent);
-    else           return defaultUserAgent;
-  }
-
-  public static String getIdentityContactUri(Context context) {
-    return getStringPreference(context, IDENTITY_PREF, null);
-  }
-
-  public static void setIdentityContactUri(Context context, String identityUri) {
-    setStringPreference(context, IDENTITY_PREF, identityUri);
   }
 
   public static void setScreenSecurityEnabled(Context context, boolean value) {
@@ -808,78 +566,42 @@ public class TextSecurePreferences {
   }
 
   public static int getLastVersionCode(Context context) {
-    return getIntegerPreference(context, LAST_VERSION_CODE_PREF, Util.getCanonicalVersionCode());
+    return getIntegerPreference(context, LAST_VERSION_CODE_PREF, BuildConfig.VERSION_CODE);
   }
 
-  public static void setLastVersionCode(Context context, int versionCode) throws IOException {
+  public static void setLastVersionCode(Context context, int versionCode) {
     if (!setIntegerPrefrenceBlocking(context, LAST_VERSION_CODE_PREF, versionCode)) {
-      throw new IOException("couldn't write version code to sharedpreferences");
+      throw new AssertionError("couldn't write version code to sharedpreferences");
     }
   }
 
-  public static int getLastExperienceVersionCode(Context context) {
-    return getIntegerPreference(context, LAST_EXPERIENCE_VERSION_PREF, 0);
-  }
-
-  public static void setLastExperienceVersionCode(Context context, int versionCode) {
-    setIntegerPrefrence(context, LAST_EXPERIENCE_VERSION_PREF, versionCode);
-  }
-
-  public static int getExperienceDismissedVersionCode(Context context) {
-    return getIntegerPreference(context, EXPERIENCE_DISMISSED_PREF, 0);
-  }
-
-  public static void setExperienceDismissedVersionCode(Context context, int versionCode) {
-    setIntegerPrefrence(context, EXPERIENCE_DISMISSED_PREF, versionCode);
-  }
-
+  /**
+   * @deprecated Use {@link SettingsValues#getTheme()} via {@link org.thoughtcrime.securesms.keyvalue.SignalStore} instead.
+   */
+  @Deprecated
   public static String getTheme(Context context) {
-    return getStringPreference(context, THEME_PREF, DynamicTheme.systemThemeAvailable() ? DynamicTheme.SYSTEM : DynamicTheme.LIGHT);
+    return getStringPreference(context, THEME_PREF, DynamicTheme.systemThemeAvailable() ? "system" : "light");
   }
 
-  public static boolean isPushRegistered(Context context) {
-    return getBooleanPreference(context, REGISTERED_GCM_PREF, false);
-  }
-
-  public static void setPushRegistered(Context context, boolean registered) {
-    Log.i(TAG, "Setting push registered: " + registered);
-    setBooleanPreference(context, REGISTERED_GCM_PREF, registered);
-  }
-
-  public static boolean isShowInviteReminders(Context context) {
-    return getBooleanPreference(context, SHOW_INVITE_REMINDER_PREF, true);
-  }
-
-  public static boolean isPassphraseTimeoutEnabled(Context context) {
-    return getBooleanPreference(context, PASSPHRASE_TIMEOUT_PREF, false);
-  }
-
-  public static int getPassphraseTimeoutInterval(Context context) {
-    return getIntegerPreference(context, PASSPHRASE_TIMEOUT_INTERVAL_PREF, 5 * 60);
-  }
-
-  public static void setPassphraseTimeoutInterval(Context context, int interval) {
-    setIntegerPrefrence(context, PASSPHRASE_TIMEOUT_INTERVAL_PREF, interval);
-  }
-
+  /**
+   * @deprecated Use {@link SettingsValues#getLanguage()} via {@link org.thoughtcrime.securesms.keyvalue.SignalStore} instead.
+   */
+  @Deprecated
   public static String getLanguage(Context context) {
     return getStringPreference(context, LANGUAGE_PREF, "zz");
   }
 
+  /**
+   * @deprecated Use {@link SettingsValues#setLanguage(String)} via {@link org.thoughtcrime.securesms.keyvalue.SignalStore} instead.
+   */
+  @Deprecated
   public static void setLanguage(Context context, String language) {
     setStringPreference(context, LANGUAGE_PREF, language);
   }
 
+  @Deprecated
   public static boolean isSmsDeliveryReportsEnabled(Context context) {
     return getBooleanPreference(context, SMS_DELIVERY_REPORT_PREF, false);
-  }
-
-  public static boolean hasSeenWelcomeScreen(Context context) {
-    return getBooleanPreference(context, SEEN_WELCOME_SCREEN_PREF, true);
-  }
-
-  public static void setHasSeenWelcomeScreen(Context context, boolean value) {
-    setBooleanPreference(context, SEEN_WELCOME_SCREEN_PREF, value);
   }
 
   public static boolean hasPromptedPushRegistration(Context context) {
@@ -898,22 +620,17 @@ public class TextSecurePreferences {
     return getBooleanPreference(context, PROMPTED_OPTIMIZE_DOZE_PREF, false);
   }
 
-  public static boolean isInterceptAllMmsEnabled(Context context) {
-    return getBooleanPreference(context, ALL_MMS_PREF, true);
-  }
-
-  public static boolean isInterceptAllSmsEnabled(Context context) {
-    return getBooleanPreference(context, ALL_SMS_PREF, true);
-  }
-
+  @Deprecated
   public static boolean isNotificationsEnabled(Context context) {
     return getBooleanPreference(context, NOTIFICATION_PREF, true);
   }
 
+  @Deprecated
   public static boolean isCallNotificationsEnabled(Context context) {
     return getBooleanPreference(context, CALL_NOTIFICATIONS_PREF, true);
   }
 
+  @Deprecated
   public static @NonNull Uri getNotificationRingtone(Context context) {
     String result = getStringPreference(context, RINGTONE_PREF, Settings.System.DEFAULT_NOTIFICATION_URI.toString());
 
@@ -924,6 +641,7 @@ public class TextSecurePreferences {
     return Uri.parse(result);
   }
 
+  @Deprecated
   public static @NonNull Uri getCallNotificationRingtone(Context context) {
     String result = getStringPreference(context, CALL_RINGTONE_PREF, Settings.System.DEFAULT_RINGTONE_URI.toString());
 
@@ -934,44 +652,28 @@ public class TextSecurePreferences {
     return Uri.parse(result);
   }
 
-  public static void removeNotificationRingtone(Context context) {
-    removePreference(context, RINGTONE_PREF);
-  }
-
-  public static void removeCallNotificationRingtone(Context context) {
-    removePreference(context, CALL_RINGTONE_PREF);
-  }
-
-  public static void setNotificationRingtone(Context context, String ringtone) {
-    setStringPreference(context, RINGTONE_PREF, ringtone);
-  }
-
-  public static void setCallNotificationRingtone(Context context, String ringtone) {
-    setStringPreference(context, CALL_RINGTONE_PREF, ringtone);
-  }
-
-  public static void setNotificationVibrateEnabled(Context context, boolean enabled) {
-    setBooleanPreference(context, VIBRATE_PREF, enabled);
-  }
-
+  @Deprecated
   public static boolean isNotificationVibrateEnabled(Context context) {
     return getBooleanPreference(context, VIBRATE_PREF, true);
   }
 
+  @Deprecated
   public static boolean isCallNotificationVibrateEnabled(Context context) {
     boolean defaultValue = true;
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+    if (Build.VERSION.SDK_INT >= 23) {
       defaultValue = (Settings.System.getInt(context.getContentResolver(), Settings.System.VIBRATE_WHEN_RINGING, 1) == 1);
     }
 
     return getBooleanPreference(context, CALL_VIBRATE_PREF, defaultValue);
   }
 
+  @Deprecated
   public static String getNotificationLedColor(Context context) {
     return getStringPreference(context, LED_COLOR_PREF, "blue");
   }
 
+  @Deprecated
   public static String getNotificationLedPattern(Context context) {
     return getStringPreference(context, LED_BLINK_PREF, "500,2000");
   }
@@ -984,6 +686,7 @@ public class TextSecurePreferences {
     setStringPreference(context, LED_BLINK_PREF_CUSTOM, pattern);
   }
 
+  @Deprecated
   public static boolean isSystemEmojiPreferred(Context context) {
     return getBooleanPreference(context, SYSTEM_EMOJI_PREF, false);
   }
@@ -1095,22 +798,6 @@ public class TextSecurePreferences {
     return MediaKeyboardMode.valueOf(name);
   }
 
-  public static void setHasSeenViewOnceTooltip(Context context, boolean value) {
-    setBooleanPreference(context, VIEW_ONCE_TOOLTIP_SEEN, value);
-  }
-
-  public static boolean hasSeenViewOnceTooltip(Context context) {
-    return getBooleanPreference(context, VIEW_ONCE_TOOLTIP_SEEN, false);
-  }
-
-  public static void setHasSeenCameraFirstTooltip(Context context, boolean value) {
-    setBooleanPreference(context, SEEN_CAMERA_FIRST_TOOLTIP, value);
-  }
-
-  public static boolean hasSeenCameraFirstTooltip(Context context) {
-    return getBooleanPreference(context, SEEN_CAMERA_FIRST_TOOLTIP, false);
-  }
-
   public static void setJobManagerVersion(Context context, int version) {
     setIntegerPrefrence(context, JOB_MANAGER_VERSION, version);
   }
@@ -1151,64 +838,48 @@ public class TextSecurePreferences {
     setBooleanPreference(context, HAS_SEEN_VIDEO_RECORDING_TOOLTIP, value);
   }
 
-  public static long getStorageManifestVersion(Context context) {
-    return getLongPreference(context, STORAGE_MANIFEST_VERSION, 0);
-  }
-
-  public static void setStorageManifestVersion(Context context, long version) {
-    setLongPreference(context, STORAGE_MANIFEST_VERSION, version);
-  }
-
-  public static boolean isArgon2Tested(Context context) {
-    return getBooleanPreference(context, ARGON2_TESTED, false);
-  }
-
-  public static void setArgon2Tested(Context context, boolean tested) {
-    setBooleanPreference(context, ARGON2_TESTED, tested);
-  }
-
   public static void setBooleanPreference(Context context, String key, boolean value) {
-    PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(key, value).apply();
+    getSharedPreferences(context).edit().putBoolean(key, value).apply();
   }
 
   public static boolean getBooleanPreference(Context context, String key, boolean defaultValue) {
-    return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(key, defaultValue);
+    return getSharedPreferences(context).getBoolean(key, defaultValue);
   }
 
   public static void setStringPreference(Context context, String key, String value) {
-    PreferenceManager.getDefaultSharedPreferences(context).edit().putString(key, value).apply();
+    getSharedPreferences(context).edit().putString(key, value).apply();
   }
 
   public static String getStringPreference(Context context, String key, String defaultValue) {
-    return PreferenceManager.getDefaultSharedPreferences(context).getString(key, defaultValue);
+    return getSharedPreferences(context).getString(key, defaultValue);
   }
 
-  private static int getIntegerPreference(Context context, String key, int defaultValue) {
-    return PreferenceManager.getDefaultSharedPreferences(context).getInt(key, defaultValue);
+  public static int getIntegerPreference(Context context, String key, int defaultValue) {
+    return getSharedPreferences(context).getInt(key, defaultValue);
   }
 
   private static void setIntegerPrefrence(Context context, String key, int value) {
-    PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(key, value).apply();
+    getSharedPreferences(context).edit().putInt(key, value).apply();
   }
 
   private static boolean setIntegerPrefrenceBlocking(Context context, String key, int value) {
-    return PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(key, value).commit();
+    return getSharedPreferences(context).edit().putInt(key, value).commit();
   }
 
-  private static long getLongPreference(Context context, String key, long defaultValue) {
-    return PreferenceManager.getDefaultSharedPreferences(context).getLong(key, defaultValue);
+  public static long getLongPreference(Context context, String key, long defaultValue) {
+    return getSharedPreferences(context).getLong(key, defaultValue);
   }
 
   private static void setLongPreference(Context context, String key, long value) {
-    PreferenceManager.getDefaultSharedPreferences(context).edit().putLong(key, value).apply();
+    getSharedPreferences(context).edit().putLong(key, value).apply();
   }
 
   private static void removePreference(Context context, String key) {
-    PreferenceManager.getDefaultSharedPreferences(context).edit().remove(key).apply();
+    getSharedPreferences(context).edit().remove(key).apply();
   }
 
   private static Set<String> getStringSetPreference(Context context, String key, Set<String> defaultValues) {
-    final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+    final SharedPreferences prefs = getSharedPreferences(context);
     if (prefs.contains(key)) {
       return prefs.getStringSet(key, Collections.<String>emptySet());
     } else {
@@ -1216,8 +887,42 @@ public class TextSecurePreferences {
     }
   }
 
+  private static void clearLocalCredentials(Context context) {
+    ProfileKey newProfileKey = ProfileKeyUtil.createNew();
+    Recipient  self          = Recipient.self();
+    SignalDatabase.recipients().setProfileKey(self.getId(), newProfileKey);
+
+    AppDependencies.getGroupsV2Authorization().clear();
+  }
+
+  private static SharedPreferences getSharedPreferences(Context context) {
+    if (preferences == null) {
+      preferences = PreferenceManager.getDefaultSharedPreferences(context);
+    }
+    return preferences;
+  }
+
+  private static void notifyUnregisteredReceived(Context context) {
+    if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+      Log.w(TAG, "notifyUnregisteredReceived: Notification permission is not granted.");
+      return;
+    }
+
+    PendingIntent reRegistrationIntent = PendingIntent.getActivity(context,
+                                                                   0,
+                                                                   RegistrationActivity.newIntentForReRegistration(context),
+                                                                   PendingIntent.FLAG_UPDATE_CURRENT | PendingIntentFlags.immutable());
+    final NotificationCompat.Builder builder = new NotificationCompat.Builder(context, NotificationChannels.getInstance().FAILURES)
+        .setSmallIcon(R.drawable.ic_signal_logo_large)
+        .setContentText(context.getString(R.string.LoggedOutNotification_you_have_been_logged_out))
+        .setContentIntent(reRegistrationIntent)
+        .setOnlyAlertOnce(true)
+        .setAutoCancel(true);
+    NotificationManagerCompat.from(context).notify(NotificationIds.UNREGISTERED_NOTIFICATION_ID, builder.build());
+  }
+
   // NEVER rename these -- they're persisted by name
   public enum MediaKeyboardMode {
-    EMOJI, STICKER
+    EMOJI, STICKER, GIF
   }
 }

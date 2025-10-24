@@ -1,41 +1,59 @@
 package org.thoughtcrime.securesms.conversationlist;
 
-import android.content.Context;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.database.MergeCursor;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
+import org.signal.core.util.Stopwatch;
 import org.signal.core.util.logging.Log;
 import org.signal.paging.PagedDataSource;
+import org.thoughtcrime.securesms.components.settings.app.chats.folders.ChatFolderRecord;
 import org.thoughtcrime.securesms.conversationlist.model.Conversation;
+import org.thoughtcrime.securesms.conversationlist.model.ConversationFilter;
 import org.thoughtcrime.securesms.conversationlist.model.ConversationReader;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.ThreadDatabase;
+import org.thoughtcrime.securesms.database.MessageTypes;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.ThreadTable;
+import org.thoughtcrime.securesms.database.model.MessageRecord;
 import org.thoughtcrime.securesms.database.model.ThreadRecord;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
+import org.thoughtcrime.securesms.database.model.UpdateDescription;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.util.Stopwatch;
+import org.thoughtcrime.securesms.recipients.RecipientId;
+import org.thoughtcrime.securesms.util.RemoteConfig;
+import org.thoughtcrime.securesms.util.SignalTrace;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
-abstract class ConversationListDataSource implements PagedDataSource<Conversation> {
+abstract class ConversationListDataSource implements PagedDataSource<Long, Conversation> {
 
   private static final String TAG = Log.tag(ConversationListDataSource.class);
 
-  protected final ThreadDatabase threadDatabase;
+  protected final ThreadTable        threadTable;
+  protected final ConversationFilter conversationFilter;
+  protected final boolean            showConversationFooterTip;
+  protected final ChatFolderRecord   chatFolder;
 
-  protected ConversationListDataSource(@NonNull Context context) {
-    this.threadDatabase = DatabaseFactory.getThreadDatabase(context);
+  protected ConversationListDataSource(ChatFolderRecord chatFolder, @NonNull ConversationFilter conversationFilter, boolean showConversationFooterTip) {
+    this.chatFolder                = chatFolder;
+    this.threadTable               = SignalDatabase.threads();
+    this.conversationFilter        = conversationFilter;
+    this.showConversationFooterTip = showConversationFooterTip;
   }
 
-  public static ConversationListDataSource create(@NonNull Context context, boolean isArchived) {
-    if (!isArchived) return new UnarchivedConversationListDataSource(context);
-    else             return new ArchivedConversationListDataSource(context);
+  public static ConversationListDataSource create(ChatFolderRecord chatFolder, @NonNull ConversationFilter conversationFilter, boolean isArchived, boolean showConversationFooterTip) {
+    if (!isArchived) return new UnarchivedConversationListDataSource(chatFolder, conversationFilter, showConversationFooterTip);
+    else             return new ArchivedConversationListDataSource(chatFolder, conversationFilter, showConversationFooterTip);
   }
 
   @Override
@@ -43,34 +61,80 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
     long startTime = System.currentTimeMillis();
     int  count     = getTotalCount();
 
-    Log.d(TAG, "[size(), " + getClass().getSimpleName() + "] " + (System.currentTimeMillis() - startTime) + " ms");
-    return count;
+    if (conversationFilter != ConversationFilter.OFF) {
+      count += 1;
+    }
+
+    Log.d(TAG, "[size(), " + getClass().getSimpleName() + ", " + conversationFilter + "] " + (System.currentTimeMillis() - startTime) + " ms");
+    return Math.max(1, count);
   }
 
   @Override
-  public @NonNull List<Conversation> load(int start, int length, @NonNull CancellationSignal cancellationSignal) {
-    Stopwatch stopwatch = new Stopwatch("load(" + start + ", " + length + "), " + getClass().getSimpleName());
+  public @NonNull List<Conversation> load(int start, int length, int totalSize, @NonNull CancellationSignal cancellationSignal) {
+    SignalTrace.beginSection("ConversationListDataSource#load");
+    Stopwatch stopwatch = new Stopwatch("load(" + start + ", " + length + "), " + getClass().getSimpleName() + ", " + conversationFilter, 2);
 
-    List<Conversation> conversations  = new ArrayList<>(length);
-    List<Recipient>    recipients     = new LinkedList<>();
+    List<Conversation> conversations = new ArrayList<>(length);
+    List<Recipient>    recipients    = new LinkedList<>();
+    Set<RecipientId>   needsResolve  = new HashSet<>();
 
     try (ConversationReader reader = new ConversationReader(getCursor(start, length))) {
       ThreadRecord record;
       while ((record = reader.getNext()) != null && !cancellationSignal.isCanceled()) {
         conversations.add(new Conversation(record));
         recipients.add(record.getRecipient());
+        needsResolve.add(record.getGroupMessageSender());
+
+        if (!MessageTypes.isGroupV2(record.getType())) {
+          needsResolve.add(record.getRecipient().getId());
+        } else if (MessageTypes.isGroupUpdate(record.getType())) {
+          UpdateDescription description;
+          if (record.getMessageExtras() != null) {
+            description = MessageRecord.getGv2ChangeDescription(AppDependencies.getApplication(), record.getMessageExtras(), null);
+          } else {
+            description = MessageRecord.getGv2ChangeDescription(AppDependencies.getApplication(), record.getBody(), null);
+          }
+          needsResolve.addAll(description.getMentioned().stream().map(RecipientId::from).collect(Collectors.toList()));
+        }
       }
     }
 
     stopwatch.split("cursor");
 
-    ApplicationDependencies.getRecipientCache().addToCache(recipients);
-
+    AppDependencies.getRecipientCache().addToCache(recipients);
     stopwatch.split("cache-recipients");
 
-    stopwatch.stop(TAG);
+    Recipient.resolvedList(needsResolve);
+    stopwatch.split("recipient-resolve");
 
-    return conversations;
+    stopwatch.stop(TAG);
+    SignalTrace.endSection();
+
+    if (conversations.isEmpty() && start == 0 && length == 1) {
+      if (conversationFilter != ConversationFilter.OFF) {
+        return Collections.singletonList(new Conversation(ConversationReader.buildThreadRecordForType(Conversation.Type.CONVERSATION_FILTER_EMPTY,
+                                                                                                      0,
+                                                                                                      showConversationFooterTip)));
+      } else if (this instanceof ArchivedConversationListDataSource) {
+        return Collections.singletonList(new Conversation(ConversationReader.buildThreadRecordForType(Conversation.Type.ARCHIVED_EMPTY, 0, false)));
+      } else if (chatFolder.getFolderType() != ChatFolderRecord.FolderType.ALL) {
+        return Collections.singletonList(new Conversation(ConversationReader.buildThreadRecordForType(Conversation.Type.CHAT_FOLDER_EMPTY, 0, false)));
+      } else {
+        return Collections.singletonList(new Conversation(ConversationReader.buildThreadRecordForType(Conversation.Type.EMPTY, 0, false)));
+      }
+    } else {
+      return conversations;
+    }
+  }
+
+  @Override
+  public @Nullable Conversation load(Long threadId) {
+    throw new UnsupportedOperationException("Not implemented!");
+  }
+
+  @Override
+  public @NonNull Long getKey(@NonNull Conversation conversation) {
+    return conversation.getThreadRecord().getThreadId();
   }
 
   protected abstract int getTotalCount();
@@ -78,18 +142,31 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
 
   private static class ArchivedConversationListDataSource extends ConversationListDataSource {
 
-    ArchivedConversationListDataSource(@NonNull Context context) {
-      super(context);
+    private int totalCount;
+
+    ArchivedConversationListDataSource(@NonNull ChatFolderRecord chatFolder, @NonNull ConversationFilter conversationFilter, boolean showConversationFooterTip) {
+      super(chatFolder, conversationFilter, showConversationFooterTip);
     }
 
     @Override
     protected int getTotalCount() {
-      return threadDatabase.getArchivedConversationListCount();
+      totalCount = threadTable.getArchivedConversationListCount(conversationFilter);
+      return totalCount;
     }
 
     @Override
     protected Cursor getCursor(long offset, long limit) {
-      return threadDatabase.getArchivedConversationList(offset, limit);
+      List<Cursor> cursors = new ArrayList<>(2);
+      Cursor       cursor  = threadTable.getArchivedConversationList(conversationFilter, offset, limit);
+
+      cursors.add(cursor);
+      if (offset + limit >= totalCount && totalCount > 0 && conversationFilter != ConversationFilter.OFF) {
+        MatrixCursor conversationFilterFooter = new MatrixCursor(ConversationReader.FILTER_FOOTER_COLUMNS);
+        conversationFilterFooter.addRow(ConversationReader.createConversationFilterFooterRow(showConversationFooterTip));
+        cursors.add(conversationFilterFooter);
+      }
+
+      return new MergeCursor(cursors.toArray(new Cursor[]{}));
     }
   }
 
@@ -101,24 +178,24 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
     private int archivedCount;
     private int unpinnedCount;
 
-    UnarchivedConversationListDataSource(@NonNull Context context) {
-      super(context);
+    UnarchivedConversationListDataSource(@NonNull ChatFolderRecord chatFolder, @NonNull ConversationFilter conversationFilter, boolean showConversationFooterTip) {
+      super(chatFolder, conversationFilter, showConversationFooterTip);
     }
 
     @Override
     protected int getTotalCount() {
-      int unarchivedCount = threadDatabase.getUnarchivedConversationListCount();
+      int unarchivedCount = threadTable.getUnarchivedConversationListCount(conversationFilter, chatFolder);
 
-      pinnedCount   = threadDatabase.getPinnedConversationListCount();
-      archivedCount = threadDatabase.getArchivedConversationListCount();
+      pinnedCount   = threadTable.getPinnedConversationListCount(conversationFilter, chatFolder);
+      archivedCount = threadTable.getArchivedConversationListCount(conversationFilter);
       unpinnedCount = unarchivedCount - pinnedCount;
       totalCount    = unarchivedCount;
 
-      if (archivedCount != 0) {
+      if (chatFolder.getFolderType() == ChatFolderRecord.FolderType.ALL && archivedCount != 0) {
         totalCount++;
       }
 
-      if (pinnedCount != 0) {
+      if (!RemoteConfig.getInlinePinnedChats() && pinnedCount != 0) {
         if (unpinnedCount != 0) {
           totalCount += 2;
         } else {
@@ -134,18 +211,18 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
       List<Cursor> cursors       = new ArrayList<>(5);
       long         originalLimit = limit;
 
-      if (offset == 0 && hasPinnedHeader()) {
+      if (!RemoteConfig.getInlinePinnedChats() && offset == 0 && hasPinnedHeader()) {
         MatrixCursor pinnedHeaderCursor = new MatrixCursor(ConversationReader.HEADER_COLUMN);
         pinnedHeaderCursor.addRow(ConversationReader.PINNED_HEADER);
         cursors.add(pinnedHeaderCursor);
         limit--;
       }
 
-      Cursor pinnedCursor = threadDatabase.getUnarchivedConversationList(true, offset, limit);
+      Cursor pinnedCursor = threadTable.getUnarchivedConversationList(conversationFilter, true, offset, limit, chatFolder);
       cursors.add(pinnedCursor);
       limit -= pinnedCursor.getCount();
 
-      if (offset == 0 && hasUnpinnedHeader()) {
+      if (!RemoteConfig.getInlinePinnedChats() && offset == 0 && hasUnpinnedHeader()) {
         MatrixCursor unpinnedHeaderCursor = new MatrixCursor(ConversationReader.HEADER_COLUMN);
         unpinnedHeaderCursor.addRow(ConversationReader.UNPINNED_HEADER);
         cursors.add(unpinnedHeaderCursor);
@@ -153,13 +230,21 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
       }
 
       long   unpinnedOffset = Math.max(0, offset - pinnedCount - getHeaderOffset());
-      Cursor unpinnedCursor = threadDatabase.getUnarchivedConversationList(false, unpinnedOffset, limit);
+      Cursor unpinnedCursor = threadTable.getUnarchivedConversationList(conversationFilter, false, unpinnedOffset, limit, chatFolder);
       cursors.add(unpinnedCursor);
 
-      if (offset + originalLimit >= totalCount && hasArchivedFooter()) {
+      boolean shouldInsertConversationFilterFooter = offset + originalLimit >= totalCount && hasConversationFilterFooter();
+      boolean shouldInsertArchivedFooter = offset + originalLimit >= totalCount - (shouldInsertConversationFilterFooter ? 1 : 0) && hasArchivedFooter();
+      if (shouldInsertArchivedFooter) {
         MatrixCursor archivedFooterCursor = new MatrixCursor(ConversationReader.ARCHIVED_COLUMNS);
         archivedFooterCursor.addRow(ConversationReader.createArchivedFooterRow(archivedCount));
         cursors.add(archivedFooterCursor);
+      }
+
+      if (shouldInsertConversationFilterFooter) {
+        MatrixCursor conversationFilterFooter = new MatrixCursor(ConversationReader.FILTER_FOOTER_COLUMNS);
+        conversationFilterFooter.addRow(ConversationReader.createConversationFilterFooterRow(showConversationFooterTip));
+        cursors.add(conversationFilterFooter);
       }
 
       return new MergeCursor(cursors.toArray(new Cursor[]{}));
@@ -167,7 +252,11 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
 
     @VisibleForTesting
     int getHeaderOffset() {
-      return (hasPinnedHeader() ? 1 : 0) + (hasUnpinnedHeader() ? 1 : 0);
+      if (RemoteConfig.getInlinePinnedChats()) {
+        return 0;
+      } else {
+        return (hasPinnedHeader() ? 1 : 0) + (hasUnpinnedHeader() ? 1 : 0);
+      }
     }
 
     @VisibleForTesting
@@ -182,7 +271,11 @@ abstract class ConversationListDataSource implements PagedDataSource<Conversatio
 
     @VisibleForTesting
     boolean hasArchivedFooter() {
-      return archivedCount != 0;
+      return archivedCount != 0 && chatFolder.getFolderType() == ChatFolderRecord.FolderType.ALL;
+    }
+
+    boolean hasConversationFilterFooter() {
+      return totalCount >= 1 && conversationFilter != ConversationFilter.OFF;
     }
   }
 }

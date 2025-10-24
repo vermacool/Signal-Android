@@ -2,7 +2,8 @@ package org.thoughtcrime.securesms.jobmanager.impl;
 
 import androidx.annotation.NonNull;
 
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
+import org.signal.core.util.logging.Log;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.ConstraintObserver;
 
 /**
@@ -11,11 +12,11 @@ import org.thoughtcrime.securesms.jobmanager.ConstraintObserver;
  */
 public class DecryptionsDrainedConstraintObserver implements ConstraintObserver {
 
-  private static final String REASON = DecryptionsDrainedConstraintObserver.class.getSimpleName();
+  private static final String REASON = Log.tag(DecryptionsDrainedConstraintObserver.class);
 
   @Override
   public void register(@NonNull Notifier notifier) {
-    ApplicationDependencies.getIncomingMessageObserver().addDecryptionDrainedListener(() -> {
+    AppDependencies.getIncomingMessageObserver().addDecryptionDrainedListener(() -> {
       notifier.onConstraintMet(REASON);
     });
   }

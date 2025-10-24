@@ -1,3 +1,8 @@
+/*
+ * Copyright 2023 Signal Messenger, LLC
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 package org.thoughtcrime.securesms.jobs;
 
 import android.content.Context;
@@ -11,100 +16,134 @@ import androidx.annotation.Nullable;
 import com.annimon.stream.Stream;
 
 import org.greenrobot.eventbus.EventBus;
+import org.signal.core.util.Hex;
 import org.signal.core.util.logging.Log;
 import org.signal.libsignal.metadata.certificate.InvalidCertificateException;
 import org.signal.libsignal.metadata.certificate.SenderCertificate;
+import org.signal.libsignal.zkgroup.InvalidInputException;
+import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialPresentation;
 import org.thoughtcrime.securesms.TextSecureExpiredException;
 import org.thoughtcrime.securesms.attachments.Attachment;
+import org.thoughtcrime.securesms.attachments.AttachmentId;
 import org.thoughtcrime.securesms.attachments.DatabaseAttachment;
 import org.thoughtcrime.securesms.blurhash.BlurHash;
 import org.thoughtcrime.securesms.contactshare.Contact;
 import org.thoughtcrime.securesms.contactshare.ContactModelMapper;
 import org.thoughtcrime.securesms.crypto.ProfileKeyUtil;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
+import org.thoughtcrime.securesms.database.NoSuchMessageException;
+import org.thoughtcrime.securesms.database.SignalDatabase;
 import org.thoughtcrime.securesms.database.model.Mention;
+import org.thoughtcrime.securesms.database.model.MessageRecord;
+import org.thoughtcrime.securesms.database.model.MmsMessageRecord;
+import org.thoughtcrime.securesms.database.model.ParentStoryId;
 import org.thoughtcrime.securesms.database.model.StickerRecord;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
+import org.thoughtcrime.securesms.database.model.databaseprotos.BodyRangeList;
+import org.thoughtcrime.securesms.database.model.databaseprotos.GiftBadge;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.events.PartProgressEvent;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.JobManager;
-import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint;
+import org.thoughtcrime.securesms.jobmanager.JobTracker;
+import org.thoughtcrime.securesms.jobmanager.impl.BackoffUtil;
 import org.thoughtcrime.securesms.keyvalue.CertificateType;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.linkpreview.LinkPreview;
-import org.thoughtcrime.securesms.mms.DecryptableStreamUriLoader;
-import org.thoughtcrime.securesms.mms.OutgoingMediaMessage;
+import org.thoughtcrime.securesms.mms.DecryptableUri;
+import org.thoughtcrime.securesms.mms.OutgoingMessage;
 import org.thoughtcrime.securesms.mms.PartAuthority;
+import org.thoughtcrime.securesms.mms.QuoteModel;
+import org.thoughtcrime.securesms.net.NotPushRegisteredException;
+import org.thoughtcrime.securesms.notifications.v2.ConversationId;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.recipients.RecipientUtil;
-import org.thoughtcrime.securesms.util.Base64;
+import org.thoughtcrime.securesms.transport.RetryLaterException;
+import org.thoughtcrime.securesms.transport.UndeliverableMessageException;
+import org.signal.core.util.Base64;
 import org.thoughtcrime.securesms.util.BitmapDecodingException;
-import org.thoughtcrime.securesms.util.BitmapUtil;
-import org.thoughtcrime.securesms.util.Hex;
+import org.thoughtcrime.securesms.util.RemoteConfig;
+import org.thoughtcrime.securesms.util.ImageCompressionUtil;
 import org.thoughtcrime.securesms.util.MediaUtil;
-import org.thoughtcrime.securesms.util.TextSecurePreferences;
 import org.thoughtcrime.securesms.util.Util;
-import org.whispersystems.libsignal.util.guava.Optional;
-import org.whispersystems.signalservice.api.crypto.UnidentifiedAccessPair;
+import org.whispersystems.signalservice.api.messages.AttachmentTransferProgress;
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachment;
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachmentPointer;
 import org.whispersystems.signalservice.api.messages.SignalServiceAttachmentRemoteId;
 import org.whispersystems.signalservice.api.messages.SignalServiceDataMessage;
-import org.whispersystems.signalservice.api.messages.SignalServiceDataMessage.Preview;
-import org.whispersystems.signalservice.api.messages.multidevice.SentTranscriptMessage;
-import org.whispersystems.signalservice.api.messages.multidevice.SignalServiceSyncMessage;
+import org.whispersystems.signalservice.api.messages.SignalServicePreview;
 import org.whispersystems.signalservice.api.messages.shared.SharedContact;
-import org.whispersystems.signalservice.api.push.SignalServiceAddress;
+import org.whispersystems.signalservice.api.push.ServiceId.ACI;
+import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException;
+import org.whispersystems.signalservice.api.push.exceptions.ProofRequiredException;
+import org.whispersystems.signalservice.api.push.exceptions.RateLimitException;
+import org.whispersystems.signalservice.api.push.exceptions.ServerRejectedException;
+import org.whispersystems.signalservice.internal.push.AttachmentPointer;
+import org.whispersystems.signalservice.internal.push.BodyRange;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 public abstract class PushSendJob extends SendJob {
 
-  private static final String TAG                           = PushSendJob.class.getSimpleName();
+  private static final String TAG                           = Log.tag(PushSendJob.class);
   private static final long   CERTIFICATE_EXPIRATION_BUFFER = TimeUnit.DAYS.toMillis(1);
+  private static final long   PUSH_CHALLENGE_TIMEOUT        = TimeUnit.SECONDS.toMillis(10);
 
   protected PushSendJob(Job.Parameters parameters) {
     super(parameters);
   }
 
-  protected static Job.Parameters constructParameters(@NonNull Recipient recipient, boolean hasMedia) {
-    return new Parameters.Builder()
-                         .setQueue(recipient.getId().toQueueKey(hasMedia))
-                         .addConstraint(NetworkConstraint.KEY)
-                         .setLifespan(TimeUnit.DAYS.toMillis(1))
-                         .setMaxAttempts(Parameters.UNLIMITED)
-                         .build();
-  }
-
   @Override
   protected final void onSend() throws Exception {
-    if (TextSecurePreferences.getSignedPreKeyFailureCount(context) > 5) {
-      ApplicationDependencies.getJobManager().add(new RotateSignedPreKeyJob());
-      throw new TextSecureExpiredException("Too many signed prekey rotation failures");
+    long timeSinceAciSignedPreKeyRotation = System.currentTimeMillis() - SignalStore.account().aciPreKeys().getLastSignedPreKeyRotationTime();
+    long timeSincePniSignedPreKeyRotation = System.currentTimeMillis() - SignalStore.account().pniPreKeys().getLastSignedPreKeyRotationTime();
+
+    if (timeSinceAciSignedPreKeyRotation > PreKeysSyncJob.MAXIMUM_ALLOWED_SIGNED_PREKEY_AGE ||
+        timeSinceAciSignedPreKeyRotation < 0 ||
+        timeSincePniSignedPreKeyRotation > PreKeysSyncJob.MAXIMUM_ALLOWED_SIGNED_PREKEY_AGE ||
+        timeSincePniSignedPreKeyRotation < 0
+    ) {
+      warn(TAG, "It's been too long since rotating our signed prekeys (ACI: " + timeSinceAciSignedPreKeyRotation + " ms, PNI: " + timeSincePniSignedPreKeyRotation + " ms)! Attempting to rotate now.");
+
+      Optional<JobTracker.JobState> state = AppDependencies.getJobManager().runSynchronously(PreKeysSyncJob.create(), TimeUnit.SECONDS.toMillis(30));
+
+      if (state.isPresent() && state.get() == JobTracker.JobState.SUCCESS) {
+        log(TAG, "Successfully refreshed prekeys. Continuing.");
+      } else {
+        throw new RetryLaterException(new TextSecureExpiredException("Failed to refresh prekeys! State: " + (state.isEmpty() ? "<empty>" : state.get())));
+      }
+    }
+
+    if (!Recipient.self().isRegistered()) {
+      throw new NotPushRegisteredException();
     }
 
     onPushSend();
+
+    if (SignalStore.rateLimit().needsRecaptcha()) {
+      Log.i(TAG, "Successfully sent message. Assuming reCAPTCHA no longer needed.");
+      SignalStore.rateLimit().onProofAccepted();
+    }
   }
 
   @Override
   public void onRetry() {
-    super.onRetry();
     Log.i(TAG, "onRetry()");
 
     if (getRunAttempt() > 1) {
       Log.i(TAG, "Scheduling service outage detection job.");
-      ApplicationDependencies.getJobManager().add(new ServiceOutageDetectionJob());
+      AppDependencies.getJobManager().add(new ServiceOutageDetectionJob());
     }
   }
 
@@ -113,29 +152,87 @@ public abstract class PushSendJob extends SendJob {
     return true;
   }
 
-  protected Optional<byte[]> getProfileKey(@NonNull Recipient recipient) {
-    if (!recipient.resolve().isSystemContact() && !recipient.resolve().isProfileSharing()) {
-      return Optional.absent();
+  @Override
+  public boolean onShouldRetry(@NonNull Exception exception) {
+    if (exception instanceof ServerRejectedException) {
+      return false;
     }
 
-    return Optional.of(ProfileKeyUtil.getProfileKey(context));
+    if (exception instanceof NotPushRegisteredException) {
+      return false;
+    }
+
+    return exception instanceof IOException         ||
+           exception instanceof RetryLaterException ||
+           exception instanceof ProofRequiredException;
   }
 
-  protected SignalServiceAttachment getAttachmentFor(Attachment attachment) {
+  @Override
+  public long getNextRunAttemptBackoff(int pastAttemptCount, @NonNull Exception exception) {
+    if (exception instanceof ProofRequiredException) {
+      long backoff = ((ProofRequiredException) exception).getRetryAfterSeconds();
+      warn(TAG, "[Proof Required] Retry-After is " + backoff + " seconds.");
+      if (backoff >= 0) {
+        return TimeUnit.SECONDS.toMillis(backoff);
+      }
+    } else if (exception instanceof RateLimitException) {
+      long backoff = ((RateLimitException) exception).getRetryAfterMilliseconds().orElse(-1L);
+      if (backoff >= 0) {
+        return backoff;
+      }
+    } else if (exception instanceof NonSuccessfulResponseCodeException) {
+      if (((NonSuccessfulResponseCodeException) exception).is5xx()) {
+        return BackoffUtil.exponentialBackoff(pastAttemptCount, RemoteConfig.getServerErrorMaxBackoff());
+      }
+    } else if (exception instanceof RetryLaterException) {
+      long backoff = ((RetryLaterException) exception).getBackoff();
+      if (backoff >= 0) {
+        return backoff;
+      }
+    }
+
+    return super.getNextRunAttemptBackoff(pastAttemptCount, exception);
+  }
+
+  protected Optional<byte[]> getProfileKey(@NonNull Recipient recipient) {
+    if (!recipient.resolve().isSystemContact() && !recipient.resolve().isProfileSharing()) {
+      return Optional.empty();
+    }
+
+    return Optional.of(ProfileKeyUtil.getSelfProfileKey().serialize());
+  }
+
+  protected SignalServiceAttachment getAttachmentFor(Contact.Avatar avatar) {
+    Attachment attachment = avatar.getAttachment();
+
     try {
-      if (attachment.getUri() == null || attachment.getSize() == 0) throw new IOException("Assertion failed, outgoing attachment has no data!");
+      if (attachment.getUri() == null || attachment.size == 0) throw new IOException("Assertion failed, outgoing attachment has no data!");
       InputStream is = PartAuthority.getAttachmentStream(context, attachment.getUri());
       return SignalServiceAttachment.newStreamBuilder()
                                     .withStream(is)
-                                    .withContentType(attachment.getContentType())
-                                    .withLength(attachment.getSize())
-                                    .withFileName(attachment.getFileName())
-                                    .withVoiceNote(attachment.isVoiceNote())
-                                    .withBorderless(attachment.isBorderless())
-                                    .withWidth(attachment.getWidth())
-                                    .withHeight(attachment.getHeight())
-                                    .withCaption(attachment.getCaption())
-                                    .withListener((total, progress) -> EventBus.getDefault().postSticky(new PartProgressEvent(attachment, PartProgressEvent.Type.NETWORK, total, progress)))
+                                    .withContentType(attachment.contentType)
+                                    .withLength(attachment.size)
+                                    .withFileName(attachment.fileName)
+                                    .withVoiceNote(attachment.voiceNote)
+                                    .withBorderless(attachment.borderless)
+                                    .withGif(attachment.videoGif)
+                                    .withFaststart(attachment.transformProperties.mp4FastStart)
+                                    .withWidth(attachment.width)
+                                    .withHeight(attachment.height)
+                                    .withCaption(attachment.caption)
+                                    .withUuid(attachment.uuid)
+                                    .withResumableUploadSpec(AppDependencies.getSignalServiceMessageSender().getResumableUploadSpec())
+                                    .withListener(new SignalServiceAttachment.ProgressListener() {
+                                      @Override
+                                      public void onAttachmentProgress(@NonNull AttachmentTransferProgress progress) {
+                                        EventBus.getDefault().postSticky(new PartProgressEvent(attachment, PartProgressEvent.Type.NETWORK, progress));
+                                      }
+
+                                      @Override
+                                      public boolean shouldCancel() {
+                                        return isCanceled();
+                                      }
+                                    })
                                     .build();
     } catch (IOException ioe) {
       Log.w(TAG, "Couldn't open attachment", ioe);
@@ -143,7 +240,7 @@ public abstract class PushSendJob extends SendJob {
     return null;
   }
 
-  protected static Set<String> enqueueCompressingAndUploadAttachmentsChains(@NonNull JobManager jobManager, OutgoingMediaMessage message) {
+  protected static Set<String> enqueueCompressingAndUploadAttachmentsChains(@NonNull JobManager jobManager, OutgoingMessage message) {
     List<Attachment> attachments = new LinkedList<>();
 
     attachments.addAll(message.getAttachments());
@@ -159,23 +256,30 @@ public abstract class PushSendJob extends SendJob {
                              .map(Contact.Avatar::getAttachment).withoutNulls()
                              .toList());
 
-    return new HashSet<>(Stream.of(attachments).map(a -> {
-                                                 AttachmentUploadJob attachmentUploadJob = new AttachmentUploadJob(((DatabaseAttachment) a).getAttachmentId());
+    HashSet<String> jobs = new HashSet<>(Stream.of(attachments).map(a -> {
+                                 final AttachmentId attachmentId = ((DatabaseAttachment) a).attachmentId;
+                                 Log.d(TAG, "Enqueueing job chain to upload " + attachmentId);
+                                 AttachmentUploadJob attachmentUploadJob = new AttachmentUploadJob(attachmentId);
 
-                                                 if (message.isGroup()) {
-                                                   jobManager.startChain(AttachmentCompressionJob.fromAttachment((DatabaseAttachment) a, false, -1))
-                                                             .then(attachmentUploadJob)
-                                                             .enqueue();
-                                                 } else {
-                                                   jobManager.startChain(AttachmentCompressionJob.fromAttachment((DatabaseAttachment) a, false, -1))
-                                                             .then(new ResumableUploadSpecJob())
-                                                             .then(attachmentUploadJob)
-                                                             .enqueue();
-                                                 }
+                                 jobManager.startChain(AttachmentCompressionJob.fromAttachment((DatabaseAttachment) a, false, -1))
+                                           .then(attachmentUploadJob)
+                                           .enqueue();
 
-                                                 return attachmentUploadJob.getId();
-                                               })
-                                               .toList());
+                                 return attachmentUploadJob.getId();
+                               })
+                               .toList());
+
+    if (message.getOutgoingQuote() != null && message.getOutgoingQuote().getAttachment() != null) {
+      AttachmentId attachmentId = ((DatabaseAttachment) message.getOutgoingQuote().getAttachment()).attachmentId;
+
+      if (SignalDatabase.attachments().hasData(attachmentId)) {
+        AttachmentUploadJob quoteUploadJob = new AttachmentUploadJob(attachmentId);
+        jobManager.add(quoteUploadJob);
+        jobs.add(quoteUploadJob.getId());
+      }
+    }
+
+    return jobs;
   }
 
   protected @NonNull List<SignalServiceAttachment> getAttachmentPointersFor(List<Attachment> attachments) {
@@ -183,22 +287,22 @@ public abstract class PushSendJob extends SendJob {
   }
 
   protected @Nullable SignalServiceAttachment getAttachmentPointerFor(Attachment attachment) {
-    if (TextUtils.isEmpty(attachment.getLocation())) {
+    if (TextUtils.isEmpty(attachment.remoteLocation)) {
       Log.w(TAG, "empty content id");
       return null;
     }
 
-    if (TextUtils.isEmpty(attachment.getKey())) {
+    if (TextUtils.isEmpty(attachment.remoteKey)) {
       Log.w(TAG, "empty encrypted key");
       return null;
     }
 
     try {
-      final SignalServiceAttachmentRemoteId remoteId = SignalServiceAttachmentRemoteId.from(attachment.getLocation());
-      final byte[]                          key      = Base64.decode(attachment.getKey());
+      final SignalServiceAttachmentRemoteId remoteId = SignalServiceAttachmentRemoteId.from(attachment.remoteLocation);
+      final byte[]                          key      = Base64.decode(attachment.remoteKey);
 
-      int width  = attachment.getWidth();
-      int height = attachment.getHeight();
+      int width  = attachment.width;
+      int height = attachment.height;
 
       if ((width == 0 || height == 0) && MediaUtil.hasVideoThumbnail(context, attachment.getUri())) {
         Bitmap thumbnail = MediaUtil.getVideoThumbnail(context, attachment.getUri(), 1000);
@@ -209,21 +313,25 @@ public abstract class PushSendJob extends SendJob {
         }
       }
 
-      return new SignalServiceAttachmentPointer(attachment.getCdnNumber(),
+      return new SignalServiceAttachmentPointer(attachment.cdn.getCdnNumber(),
                                                 remoteId,
-                                                attachment.getContentType(),
+                                                attachment.contentType,
                                                 key,
-                                                Optional.of(Util.toIntExact(attachment.getSize())),
-                                                Optional.absent(),
+                                                Optional.of(Util.toIntExact(attachment.size)),
+                                                Optional.empty(),
                                                 width,
                                                 height,
-                                                Optional.fromNullable(attachment.getDigest()),
-                                                Optional.fromNullable(attachment.getFileName()),
-                                                attachment.isVoiceNote(),
-                                                attachment.isBorderless(),
-                                                Optional.fromNullable(attachment.getCaption()),
-                                                Optional.fromNullable(attachment.getBlurHash()).transform(BlurHash::getHash),
-                                                attachment.getUploadTimestamp());
+                                                Optional.ofNullable(attachment.remoteDigest),
+                                                Optional.ofNullable(attachment.getIncrementalDigest()),
+                                                attachment.incrementalMacChunkSize,
+                                                Optional.ofNullable(attachment.fileName),
+                                                attachment.voiceNote,
+                                                attachment.borderless,
+                                                attachment.videoGif,
+                                                Optional.ofNullable(attachment.caption),
+                                                Optional.ofNullable(attachment.blurHash).map(BlurHash::getHash),
+                                                attachment.uploadTimestamp,
+                                                attachment.uuid);
     } catch (IOException | ArithmeticException e) {
       Log.w(TAG, e);
       return null;
@@ -231,93 +339,103 @@ public abstract class PushSendJob extends SendJob {
   }
 
   protected static void notifyMediaMessageDeliveryFailed(Context context, long messageId) {
-    long      threadId  = DatabaseFactory.getMmsDatabase(context).getThreadIdForMessage(messageId);
-    Recipient recipient = DatabaseFactory.getThreadDatabase(context).getRecipientForThreadId(threadId);
+    long                     threadId           = SignalDatabase.messages().getThreadIdForMessage(messageId);
+    Recipient                recipient          = SignalDatabase.threads().getRecipientForThreadId(threadId);
+    ParentStoryId.GroupReply groupReplyStoryId  = SignalDatabase.messages().getParentStoryIdForGroupReply(messageId);
+
+    boolean isStory = false;
+    try {
+      MessageRecord record = SignalDatabase.messages().getMessageRecord(messageId);
+      if (record instanceof MmsMessageRecord) {
+        isStory = (((MmsMessageRecord) record).getStoryType().isStory());
+      }
+    } catch (NoSuchMessageException e) {
+      Log.e(TAG, e);
+    }
 
     if (threadId != -1 && recipient != null) {
-      ApplicationDependencies.getMessageNotifier().notifyMessageDeliveryFailed(context, recipient, threadId);
-    }
-  }
-
-  protected Optional<SignalServiceDataMessage.Quote> getQuoteFor(OutgoingMediaMessage message) throws IOException {
-    if (message.getOutgoingQuote() == null) return Optional.absent();
-
-    long                                                  quoteId             = message.getOutgoingQuote().getId();
-    String                                                quoteBody           = message.getOutgoingQuote().getText();
-    RecipientId                                           quoteAuthor         = message.getOutgoingQuote().getAuthor();
-    List<SignalServiceDataMessage.Mention>                quoteMentions       = getMentionsFor(message.getOutgoingQuote().getMentions());
-    List<SignalServiceDataMessage.Quote.QuotedAttachment> quoteAttachments    = new LinkedList<>();
-    List<Attachment>                                      filteredAttachments = Stream.of(message.getOutgoingQuote().getAttachments())
-                                                                                      .filterNot(a -> MediaUtil.isViewOnceType(a.getContentType()))
-                                                                                      .toList();
-
-    for (Attachment attachment : filteredAttachments) {
-      BitmapUtil.ScaleResult  thumbnailData = null;
-      SignalServiceAttachment thumbnail     = null;
-      String                  thumbnailType = MediaUtil.IMAGE_JPEG;
-
-      try {
-        if (MediaUtil.isImageType(attachment.getContentType()) && attachment.getUri() != null) {
-          Bitmap.CompressFormat format = BitmapUtil.getCompressFormatForContentType(attachment.getContentType());
-
-          thumbnailData = BitmapUtil.createScaledBytes(context, new DecryptableStreamUriLoader.DecryptableUri(attachment.getUri()), 100, 100, 500 * 1024, format);
-          thumbnailType = attachment.getContentType();
-        } else if (Build.VERSION.SDK_INT >= 23 && MediaUtil.isVideoType(attachment.getContentType()) && attachment.getUri() != null) {
-          Bitmap bitmap = MediaUtil.getVideoThumbnail(context, attachment.getUri(), 1000);
-
-          if (bitmap != null) {
-            thumbnailData = BitmapUtil.createScaledBytes(context, bitmap, 100, 100, 500 * 1024);
-          }
-        }
-
-        if (thumbnailData != null) {
-          SignalServiceAttachment.Builder builder = SignalServiceAttachment.newStreamBuilder()
-                                                                           .withContentType(thumbnailType)
-                                                                           .withWidth(thumbnailData.getWidth())
-                                                                           .withHeight(thumbnailData.getHeight())
-                                                                           .withLength(thumbnailData.getBitmap().length)
-                                                                           .withStream(new ByteArrayInputStream(thumbnailData.getBitmap()))
-                                                                           .withResumableUploadSpec(ApplicationDependencies.getSignalServiceMessageSender().getResumableUploadSpec());
-
-          thumbnail = builder.build();
-        }
-
-        quoteAttachments.add(new SignalServiceDataMessage.Quote.QuotedAttachment(attachment.getContentType(),
-                                                                                 attachment.getFileName(),
-                                                                                 thumbnail));
-      } catch (BitmapDecodingException e) {
-        Log.w(TAG, e);
+      if (isStory) {
+        SignalDatabase.messages().markAsNotNotified(messageId);
+        AppDependencies.getMessageNotifier().notifyStoryDeliveryFailed(context, recipient, ConversationId.forConversation(threadId));
+      } else {
+        AppDependencies.getMessageNotifier().notifyMessageDeliveryFailed(context, recipient, ConversationId.fromThreadAndReply(threadId, groupReplyStoryId));
       }
     }
-
-    Recipient            quoteAuthorRecipient = Recipient.resolved(quoteAuthor);
-    SignalServiceAddress quoteAddress         = RecipientUtil.toSignalServiceAddress(context, quoteAuthorRecipient);
-    return Optional.of(new SignalServiceDataMessage.Quote(quoteId, quoteAddress, quoteBody, quoteAttachments, quoteMentions));
   }
 
-  protected Optional<SignalServiceDataMessage.Sticker> getStickerFor(OutgoingMediaMessage message) {
+  protected Optional<SignalServiceDataMessage.Quote> getQuoteFor(OutgoingMessage message) throws IOException {
+    if (message.getOutgoingQuote() == null) return Optional.empty();
+    if (message.isMessageEdit()) {
+      return Optional.of(new SignalServiceDataMessage.Quote(0, ACI.UNKNOWN, "", null, null, SignalServiceDataMessage.Quote.Type.NORMAL, null));
+    }
+
+    long                                                  quoteId              = message.getOutgoingQuote().getId();
+    String                                                quoteBody            = message.getOutgoingQuote().getText();
+    RecipientId                                           quoteAuthor          = message.getOutgoingQuote().getAuthor();
+    List<SignalServiceDataMessage.Mention>                quoteMentions        = getMentionsFor(message.getOutgoingQuote().getMentions());
+    List<BodyRange>                                       bodyRanges           = getBodyRanges(message.getOutgoingQuote().getBodyRanges());
+    QuoteModel.Type                                       quoteType            = message.getOutgoingQuote().getType();
+    List<SignalServiceDataMessage.Quote.QuotedAttachment> quoteAttachments     = new LinkedList<>();
+    Optional<Attachment>                                  localQuoteAttachment = Optional.ofNullable(message.getOutgoingQuote()).map(QuoteModel::getAttachment);
+
+    if (localQuoteAttachment.isPresent() && MediaUtil.isViewOnceType(localQuoteAttachment.get().contentType)) {
+      localQuoteAttachment = Optional.empty();
+    }
+
+    if (localQuoteAttachment.isPresent()) {
+      Attachment              attachment             = localQuoteAttachment.get();
+      SignalServiceAttachment quoteAttachmentPointer = getAttachmentPointerFor(localQuoteAttachment.get());
+
+      quoteAttachments.add(new SignalServiceDataMessage.Quote.QuotedAttachment(attachment.quoteTargetContentType != null ? attachment.quoteTargetContentType : MediaUtil.IMAGE_JPEG,
+                                                                               attachment.fileName,
+                                                                               quoteAttachmentPointer));
+    }
+
+    Recipient quoteAuthorRecipient = Recipient.resolved(quoteAuthor);
+
+    if (quoteAuthorRecipient.isMaybeRegistered()) {
+      return Optional.of(new SignalServiceDataMessage.Quote(quoteId, RecipientUtil.getOrFetchServiceId(context, quoteAuthorRecipient), quoteBody, quoteAttachments, quoteMentions, quoteType.getDataMessageType(), bodyRanges));
+    } else if (quoteAuthorRecipient.getHasServiceId()) {
+      return Optional.of(new SignalServiceDataMessage.Quote(quoteId, quoteAuthorRecipient.requireAci(), quoteBody, quoteAttachments, quoteMentions, quoteType.getDataMessageType(), bodyRanges));
+    } else {
+      return Optional.empty();
+    }
+  }
+
+  protected Optional<SignalServiceDataMessage.Sticker> getStickerFor(OutgoingMessage message) {
     Attachment stickerAttachment = Stream.of(message.getAttachments()).filter(Attachment::isSticker).findFirst().orElse(null);
 
     if (stickerAttachment == null) {
-      return Optional.absent();
+      return Optional.empty();
     }
 
     try {
-      byte[]                  packId     = Hex.fromStringCondensed(stickerAttachment.getSticker().getPackId());
-      byte[]                  packKey    = Hex.fromStringCondensed(stickerAttachment.getSticker().getPackKey());
-      int                     stickerId  = stickerAttachment.getSticker().getStickerId();
-      StickerRecord           record     = DatabaseFactory.getStickerDatabase(context).getSticker(stickerAttachment.getSticker().getPackId(), stickerId, false);
-      String                  emoji      = record != null ? record.getEmoji() : null;
+      byte[]                  packId     = Hex.fromStringCondensed(stickerAttachment.stickerLocator.packId);
+      byte[]                  packKey    = Hex.fromStringCondensed(stickerAttachment.stickerLocator.packKey);
+      int                     stickerId  = stickerAttachment.stickerLocator.stickerId;
+      StickerRecord           record     = SignalDatabase.stickers().getSticker(stickerAttachment.stickerLocator.packId, stickerId, false);
+      String                  emoji      = record != null ? record.emoji : null;
       SignalServiceAttachment attachment = getAttachmentPointerFor(stickerAttachment);
 
       return Optional.of(new SignalServiceDataMessage.Sticker(packId, packKey, stickerId, emoji, attachment));
     } catch (IOException e) {
       Log.w(TAG, "Failed to decode sticker id/key", e);
-      return Optional.absent();
+      return Optional.empty();
     }
   }
 
-  List<SharedContact> getSharedContactsFor(OutgoingMediaMessage mediaMessage) {
+  protected Optional<SignalServiceDataMessage.Reaction> getStoryReactionFor(@NonNull OutgoingMessage message, @NonNull SignalServiceDataMessage.StoryContext storyContext) {
+    if (message.isStoryReaction()) {
+      return Optional.of(new SignalServiceDataMessage.Reaction(message.getBody(),
+                                                               false,
+                                                               storyContext.getAuthorServiceId(),
+                                                               storyContext.getSentTimestamp()));
+    } else {
+      return Optional.empty();
+    }
+  }
+
+  List<SharedContact> getSharedContactsFor(OutgoingMessage mediaMessage) {
     List<SharedContact> sharedContacts = new LinkedList<>();
 
     for (Contact contact : mediaMessage.getSharedContacts()) {
@@ -325,7 +443,11 @@ public abstract class PushSendJob extends SendJob {
       SharedContact.Avatar  avatar  = null;
 
       if (contact.getAvatar() != null && contact.getAvatar().getAttachment() != null) {
-        avatar = SharedContact.Avatar.newBuilder().withAttachment(getAttachmentFor(contact.getAvatarAttachment()))
+        SignalServiceAttachment attachment = getAttachmentPointerFor(contact.getAvatar().getAttachment());
+        if (attachment == null) {
+          attachment = getAttachmentFor(contact.getAvatar());
+        }
+        avatar = SharedContact.Avatar.newBuilder().withAttachment(attachment)
                                                   .withProfileFlag(contact.getAvatar().isProfile())
                                                   .build();
       }
@@ -337,17 +459,75 @@ public abstract class PushSendJob extends SendJob {
     return sharedContacts;
   }
 
-  List<Preview> getPreviewsFor(OutgoingMediaMessage mediaMessage) {
+  List<SignalServicePreview> getPreviewsFor(OutgoingMessage mediaMessage) {
     return Stream.of(mediaMessage.getLinkPreviews()).map(lp -> {
       SignalServiceAttachment attachment = lp.getThumbnail().isPresent() ? getAttachmentPointerFor(lp.getThumbnail().get()) : null;
-      return new Preview(lp.getUrl(), lp.getTitle(), lp.getDescription(), lp.getDate(), Optional.fromNullable(attachment));
+      return new SignalServicePreview(lp.getUrl(), lp.getTitle(), lp.getDescription(), lp.getDate(), Optional.ofNullable(attachment));
     }).toList();
   }
 
   List<SignalServiceDataMessage.Mention> getMentionsFor(@NonNull List<Mention> mentions) {
     return Stream.of(mentions)
-                 .map(m -> new SignalServiceDataMessage.Mention(Recipient.resolved(m.getRecipientId()).requireUuid(), m.getStart(), m.getLength()))
+                 .map(m -> new SignalServiceDataMessage.Mention(Recipient.resolved(m.getRecipientId()).requireAci(), m.getStart(), m.getLength()))
                  .toList();
+  }
+
+  @Nullable SignalServiceDataMessage.GiftBadge getGiftBadgeFor(@NonNull OutgoingMessage message) throws UndeliverableMessageException {
+    GiftBadge giftBadge = message.getGiftBadge();
+    if (giftBadge == null) {
+      return null;
+    }
+
+    try {
+      ReceiptCredentialPresentation presentation = new ReceiptCredentialPresentation(giftBadge.redemptionToken.toByteArray());
+
+      return new SignalServiceDataMessage.GiftBadge(presentation);
+    } catch (InvalidInputException invalidInputException) {
+      throw new UndeliverableMessageException(invalidInputException);
+    }
+  }
+
+  protected @Nullable List<BodyRange> getBodyRanges(@NonNull OutgoingMessage message) {
+    return getBodyRanges(message.getBodyRanges());
+  }
+
+  protected @Nullable List<BodyRange> getBodyRanges(@Nullable BodyRangeList bodyRanges) {
+    if (bodyRanges == null || bodyRanges.ranges.size() == 0) {
+      return null;
+    }
+
+    return bodyRanges
+        .ranges
+        .stream()
+        .map(range -> {
+          BodyRange.Builder builder = new BodyRange.Builder().start(range.start).length(range.length);
+
+          if (range.style != null) {
+            switch (range.style) {
+              case BOLD:
+                builder.style(BodyRange.Style.BOLD);
+                break;
+              case ITALIC:
+                builder.style(BodyRange.Style.ITALIC);
+                break;
+              case SPOILER:
+                builder.style(BodyRange.Style.SPOILER);
+                break;
+              case STRIKETHROUGH:
+                builder.style(BodyRange.Style.STRIKETHROUGH);
+                break;
+              case MONOSPACE:
+                builder.style(BodyRange.Style.MONOSPACE);
+                break;
+              default:
+                throw new IllegalArgumentException("Unrecognized style");
+            }
+          } else {
+            throw new IllegalArgumentException("Only supports style");
+          }
+
+          return builder.build();
+        }).collect(Collectors.toList());
   }
 
   protected void rotateSenderCertificateIfNecessary() throws IOException {
@@ -359,7 +539,7 @@ public abstract class PushSendJob extends SendJob {
 
       for (CertificateType certificateType : requiredCertificateTypes) {
 
-        byte[] certificateBytes = SignalStore.certificateValues()
+        byte[] certificateBytes = SignalStore.certificate()
                                              .getUnidentifiedAccessCertificate(certificateType);
 
         if (certificateBytes == null) {
@@ -377,23 +557,12 @@ public abstract class PushSendJob extends SendJob {
       Log.d(TAG, "All certificates are valid.");
     } catch (InvalidCertificateException e) {
       Log.w(TAG, "A certificate was invalid at send time. Fetching new ones.", e);
-      if (!ApplicationDependencies.getJobManager().runSynchronously(new RotateCertificateJob(), 5000).isPresent()) {
+      if (!AppDependencies.getJobManager().runSynchronously(new RotateCertificateJob(), 5000).isPresent()) {
         throw new IOException("Timeout rotating certificate");
       }
     }
   }
 
-  protected SignalServiceSyncMessage buildSelfSendSyncMessage(@NonNull Context context, @NonNull SignalServiceDataMessage message, Optional<UnidentifiedAccessPair> syncAccess) {
-    SignalServiceAddress  localAddress = new SignalServiceAddress(TextSecurePreferences.getLocalUuid(context), TextSecurePreferences.getLocalNumber(context));
-    SentTranscriptMessage transcript   = new SentTranscriptMessage(Optional.of(localAddress),
-                                                                   message.getTimestamp(),
-                                                                   message,
-                                                                   message.getExpiresInSeconds(),
-                                                                   Collections.singletonMap(localAddress, syncAccess.isPresent()),
-                                                                   false);
-    return SignalServiceSyncMessage.forSentTranscript(transcript);
-  }
-
-
   protected abstract void onPushSend() throws Exception;
+
 }

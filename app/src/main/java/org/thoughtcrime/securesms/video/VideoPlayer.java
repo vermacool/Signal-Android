@@ -17,6 +17,11 @@
 package org.thoughtcrime.securesms.video;
 
 import android.content.Context;
+import android.content.res.TypedArray;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.Window;
@@ -25,47 +30,59 @@ import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-
-import com.google.android.exoplayer2.DefaultLoadControl;
-import com.google.android.exoplayer2.DefaultRenderersFactory;
-import com.google.android.exoplayer2.ExoPlayerFactory;
-import com.google.android.exoplayer2.LoadControl;
-import com.google.android.exoplayer2.Player;
-import com.google.android.exoplayer2.SimpleExoPlayer;
-import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory;
-import com.google.android.exoplayer2.extractor.ExtractorsFactory;
-import com.google.android.exoplayer2.source.ClippingMediaSource;
-import com.google.android.exoplayer2.source.ExtractorMediaSource;
-import com.google.android.exoplayer2.source.MediaSource;
-import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
-import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
-import com.google.android.exoplayer2.trackselection.TrackSelection;
-import com.google.android.exoplayer2.trackselection.TrackSelector;
-import com.google.android.exoplayer2.ui.PlayerControlView;
-import com.google.android.exoplayer2.ui.PlayerView;
-import com.google.android.exoplayer2.upstream.DefaultDataSourceFactory;
+import androidx.annotation.OptIn;
+import androidx.core.content.ContextCompat;
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.source.ClippingMediaSource;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.LegacyPlayerControlView;
+import androidx.media3.ui.PlayerView;
 
 import org.signal.core.util.logging.Log;
+import org.signal.libsignal.protocol.incrementalmac.InvalidMacException;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.mediapreview.MediaPreviewPlayerControlView;
 import org.thoughtcrime.securesms.mms.VideoSlide;
-import org.thoughtcrime.securesms.video.exo.AttachmentDataSourceFactory;
 
-import java.util.concurrent.TimeUnit;
+import java.io.IOException;
+import java.util.Objects;
 
+@OptIn(markerClass = UnstableApi.class)
 public class VideoPlayer extends FrameLayout {
 
   @SuppressWarnings("unused")
   private static final String TAG = Log.tag(VideoPlayer.class);
 
-  private final PlayerView        exoView;
-  private final PlayerControlView exoControls;
+  private final PlayerView                exoView;
+  private final View                      progressBar;
+  private final DefaultMediaSourceFactory mediaSourceFactory;
 
-  private SimpleExoPlayer     exoPlayer;
-  private Window              window;
-  private PlayerStateCallback playerStateCallback;
-  private PlayerCallback      playerCallback;
-  private boolean             clipped;
-  private long                clippedStartUs;
+  private ExoPlayer                           exoPlayer;
+  private LegacyPlayerControlView             exoControls;
+  private Window                              window;
+  private PlayerStateCallback                 playerStateCallback;
+  private PlayerPositionDiscontinuityCallback playerPositionDiscontinuityCallback;
+  private PlayerCallback                      playerCallback;
+  private boolean                             clipped;
+  private long                                clippedStartUs;
+  private ExoPlayerListener                   exoPlayerListener;
+  private Player.Listener                     playerListener;
+  private AnalyticsListener                   analyticsListener;
+  private boolean                             muted;
+  private AudioFocusRequest                   audioFocusRequest;
+  private boolean                             requestAudioFocus = true;
 
   public VideoPlayer(Context context) {
     this(context, null);
@@ -78,31 +95,114 @@ public class VideoPlayer extends FrameLayout {
   public VideoPlayer(Context context, AttributeSet attrs, int defStyleAttr) {
     super(context, attrs, defStyleAttr);
 
-    inflate(context, R.layout.video_player, this);
+    TypedArray typedArray       = context.obtainStyledAttributes(attrs, R.styleable.VideoPlayer);
+    int        videPlayerLayout = typedArray.getResourceId(R.styleable.VideoPlayer_playerLayoutId, R.layout.video_player);
+
+    typedArray.recycle();
+    inflate(context, videPlayerLayout, this);
+
+    this.mediaSourceFactory = new DefaultMediaSourceFactory(context);
 
     this.exoView     = findViewById(R.id.video_view);
-    this.exoControls = new PlayerControlView(getContext());
-    this.exoControls.setShowTimeoutMs(-1);
-  }
+    this.progressBar = findViewById(R.id.progress_bar);
+    this.exoControls = createPlayerControls(getContext());
 
-  private CreateMediaSource createMediaSource;
+    final AudioManager      audioManager = ContextCompat.getSystemService(context, AudioManager.class);
+    if (Build.VERSION.SDK_INT >= 26) {
+      audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+          .setAudioAttributes(
+              new AudioAttributes.Builder()
+                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                  .build()
+          )
+          .setOnAudioFocusChangeListener(focusChange -> {
 
-  public void setVideoSource(@NonNull VideoSlide videoSource, boolean autoplay) {
-    Context                 context                    = getContext();
-    DefaultRenderersFactory renderersFactory           = new DefaultRenderersFactory(context);
-    TrackSelection.Factory  videoTrackSelectionFactory = new AdaptiveTrackSelection.Factory();
-    TrackSelector           trackSelector              = new DefaultTrackSelector(videoTrackSelectionFactory);
-    LoadControl             loadControl                = new DefaultLoadControl();
+          })
+          .build();
+    } else {
+      audioFocusRequest = null;
+    }
 
-    exoPlayer = ExoPlayerFactory.newSimpleInstance(context, renderersFactory, trackSelector, loadControl);
-    exoPlayer.addListener(new ExoPlayerListener(window, playerStateCallback));
-    exoPlayer.addListener(new Player.DefaultEventListener() {
+    this.exoPlayerListener = new ExoPlayerListener();
+    this.analyticsListener = new AnalyticsListener() {
       @Override
-      public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
+      public void onLoadError(EventTime eventTime, LoadEventInfo loadEventInfo, MediaLoadData mediaLoadData, IOException error, boolean wasCanceled) {
+        if (error instanceof InvalidMacException) {
+          Log.w(TAG, "Bad incremental mac!", error);
+          playerCallback.onError(error);
+        }
+      }
+    };
+    this.playerListener    = new Player.Listener() {
+
+      @Override
+      public void onIsPlayingChanged(boolean isPlaying) {
+        if (!isPlaying && exoPlayer.getCurrentPosition() >= exoPlayer.getDuration()) {
+          exoPlayer.seekTo(0);
+          exoPlayer.setPlayWhenReady(false);
+        }
+
+        if (audioManager == null) {
+          return;
+        }
+
+        if (Build.VERSION.SDK_INT >= 26 && audioFocusRequest != null) {
+          if (isPlaying) {
+            if (requestAudioFocus) {
+              audioManager.requestAudioFocus(audioFocusRequest);
+            }
+          } else {
+            audioManager.abandonAudioFocusRequest(audioFocusRequest);
+          }
+        } else {
+          if (isPlaying) {
+            if (requestAudioFocus) {
+              audioManager.requestAudioFocus(
+                  focusChange -> {
+                    // Do nothing
+                  },
+                  AudioManager.STREAM_MUSIC,
+                  AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+              );
+            }
+          } else {
+            audioManager.abandonAudioFocus(
+                focusChange -> {
+                  // Do nothing
+                }
+            );
+          }
+        }
+      }
+
+      @Override
+      public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+        onPlaybackStateChanged(playWhenReady, exoPlayer.getPlaybackState());
+      }
+
+      @Override
+      public void onPlaybackStateChanged(int playbackState) {
+        onPlaybackStateChanged(exoPlayer.getPlayWhenReady(), playbackState);
+      }
+
+      private void onPlaybackStateChanged(boolean playWhenReady, int playbackState) {
+        if (progressBar != null) {
+          if (playbackState == Player.STATE_BUFFERING) {
+            progressBar.setVisibility(View.VISIBLE);
+          } else {
+            progressBar.setVisibility(View.GONE);
+          }
+        }
         if (playerCallback != null) {
           switch (playbackState) {
             case Player.STATE_READY:
-              if (playWhenReady) playerCallback.onPlaying();
+              playerCallback.onReady();
+              if (playWhenReady) {
+                playerCallback.onPlaying();
+              } else {
+                playerCallback.onStopped();
+              }
               break;
             case Player.STATE_ENDED:
               playerCallback.onStopped();
@@ -110,24 +210,96 @@ public class VideoPlayer extends FrameLayout {
           }
         }
       }
-    });
-    exoView.setPlayer(exoPlayer);
-    exoControls.setPlayer(exoPlayer);
 
-    DefaultDataSourceFactory    defaultDataSourceFactory    = new DefaultDataSourceFactory(context, "GenericUserAgent", null);
-    AttachmentDataSourceFactory attachmentDataSourceFactory = new AttachmentDataSourceFactory(context, defaultDataSourceFactory, null);
-    ExtractorsFactory           extractorsFactory           = new DefaultExtractorsFactory();
+      @Override
+      public void onPlayerError(@NonNull PlaybackException error) {
+        Log.w(TAG, "A player error occurred", error);
+        if (playerCallback != null) {
+          playerCallback.onError(error);
+        }
+      }
+    };
+  }
 
-    createMediaSource = () -> new ExtractorMediaSource.Factory(attachmentDataSourceFactory)
-                                                      .setExtractorsFactory(extractorsFactory)
-                                                      .createMediaSource(videoSource.getUri());
+  private LegacyPlayerControlView createPlayerControls(Context context) {
+    final LegacyPlayerControlView playerControlView = new LegacyPlayerControlView(context);
+    playerControlView.setShowTimeoutMs(-1);
+    playerControlView.setShowNextButton(false);
+    playerControlView.setShowPreviousButton(false);
+    return playerControlView;
+  }
 
-    exoPlayer.prepare(createMediaSource.create());
+  private MediaItem mediaItem;
+
+  public void setVideoSource(@NonNull VideoSlide videoSource, boolean autoplay, String poolTag) {
+    setVideoSource(videoSource, autoplay, poolTag, 0, 0);
+  }
+
+  public void setVideoSource(@NonNull VideoSlide videoSource, boolean autoplay, String poolTag, long clipStartMs, long clipEndMs) {
+    if (exoPlayer == null) {
+      exoPlayer = AppDependencies.getExoPlayerPool().require(poolTag);
+      exoPlayer.addListener(exoPlayerListener);
+      exoPlayer.addListener(playerListener);
+      exoPlayer.addAnalyticsListener(analyticsListener);
+      exoView.setPlayer(exoPlayer);
+      exoControls.setPlayer(exoPlayer);
+      if (muted) {
+        mute();
+      }
+    }
+
+    mediaItem = MediaItem.fromUri(Objects.requireNonNull(videoSource.getUri())).buildUpon()
+                         .setClippingConfiguration(getClippingConfiguration(clipStartMs, clipEndMs))
+                         .build();
+
+    exoPlayer.setMediaItem(mediaItem);
+    exoPlayer.prepare();
     exoPlayer.setPlayWhenReady(autoplay);
   }
 
+  public void mute() {
+    this.muted = true;
+    if (exoPlayer != null) {
+      exoPlayer.setVolume(0f);
+    }
+  }
+
+  public void unmute() {
+    this.muted = false;
+    if (exoPlayer != null) {
+      exoPlayer.setVolume(1f);
+    }
+  }
+
+  public boolean hasAudioTrack() {
+    if (exoPlayer != null) {
+      Tracks tracks = exoPlayer.getCurrentTracks();
+      return tracks.containsType(C.TRACK_TYPE_AUDIO);
+    }
+
+    return false;
+  }
+
+  public boolean isInitialized() {
+    return exoPlayer != null;
+  }
+
+  public void setResizeMode(@AspectRatioFrameLayout.ResizeMode int resizeMode) {
+    exoView.setResizeMode(resizeMode);
+  }
+
+  public boolean isPlaying() {
+    if (this.exoPlayer != null) {
+      return this.exoPlayer.isPlaying();
+    } else {
+      return false;
+    }
+  }
+
   public void pause() {
-    this.exoPlayer.setPlayWhenReady(false);
+    if (this.exoPlayer != null) {
+      this.exoPlayer.setPlayWhenReady(false);
+    }
   }
 
   public void hideControls() {
@@ -136,16 +308,52 @@ public class VideoPlayer extends FrameLayout {
     }
   }
 
-  public @Nullable View getControlView() {
-    if (this.exoControls != null) {
-      return this.exoControls;
+  public void setKeepContentOnPlayerReset(boolean keepContentOnPlayerReset) {
+    if (this.exoView != null) {
+      this.exoView.setKeepContentOnPlayerReset(keepContentOnPlayerReset);
     }
-    return null;
+  }
+
+  @Override
+  public void setOnClickListener(@Nullable OnClickListener l) {
+    if (this.exoView != null) {
+      this.exoView.setClickable(false);
+    }
+
+    super.setOnClickListener(l);
+  }
+
+  public @Nullable LegacyPlayerControlView getControlView() {
+    return this.exoControls;
+  }
+
+  public void setControlView(MediaPreviewPlayerControlView controller) {
+    exoControls = controller;
+    exoControls.setPlayer(exoPlayer);
+  }
+
+  public void stop() {
+    if (this.exoPlayer != null) {
+      exoPlayer.stop();
+      exoPlayer.clearMediaItems();
+    }
   }
 
   public void cleanup() {
+    stop();
+
     if (this.exoPlayer != null) {
-      this.exoPlayer.release();
+      exoView.setPlayer(null);
+
+      if (exoPlayer.equals(exoControls.getPlayer())) {
+        exoControls.setPlayer(null);
+      }
+
+      exoPlayer.removeListener(playerListener);
+      exoPlayer.removeListener(exoPlayerListener);
+
+      AppDependencies.getExoPlayerPool().pool(exoPlayer);
+      this.exoPlayer = null;
     }
   }
 
@@ -169,11 +377,17 @@ public class VideoPlayer extends FrameLayout {
     return 0L;
   }
 
-  public long getPlaybackPositionUs() {
+  /**
+   * After calling {@link #setPlaybackPosition}, the underlying {@link Player} resets the current position to 0.
+   * We manually store the offset of where we clipped to, and add that here.
+   *
+   * @return the current playback position, rounded to the nearest millisecond
+   */
+  public long getTruePlaybackPosition() {
     if (this.exoPlayer != null) {
-      return TimeUnit.MILLISECONDS.toMicros(this.exoPlayer.getCurrentPosition()) + clippedStartUs;
+      return this.exoPlayer.getCurrentPosition() + Math.round(clippedStartUs / 1000.0);
     }
-    return 0L;
+    return -1L;
   }
 
   public void setPlaybackPosition(long positionMs) {
@@ -183,9 +397,12 @@ public class VideoPlayer extends FrameLayout {
   }
 
   public void clip(long fromUs, long toUs, boolean playWhenReady) {
-    if (this.exoPlayer != null && createMediaSource != null) {
-      MediaSource clippedMediaSource = new ClippingMediaSource(createMediaSource.create(), fromUs, toUs);
-      exoPlayer.prepare(clippedMediaSource);
+    if (this.exoPlayer != null && mediaItem != null) {
+      MediaSource         mediaItemSource = mediaSourceFactory.createMediaSource(mediaItem);
+      ClippingMediaSource clippedSource   = new ClippingMediaSource(mediaItemSource, fromUs, toUs);
+
+      exoPlayer.setMediaSource(clippedSource);
+      exoPlayer.prepare();
       exoPlayer.setPlayWhenReady(playWhenReady);
       clipped        = true;
       clippedStartUs = fromUs;
@@ -193,10 +410,11 @@ public class VideoPlayer extends FrameLayout {
   }
 
   public void removeClip(boolean playWhenReady) {
-    if (exoPlayer != null && createMediaSource != null) {
+    if (exoPlayer != null && mediaItem != null) {
       if (clipped) {
-        exoPlayer.prepare(createMediaSource.create());
-        clipped = false;
+        exoPlayer.setMediaItem(mediaItem);
+        exoPlayer.prepare();
+        clipped        = false;
         clippedStartUs = 0;
       }
       exoPlayer.setPlayWhenReady(playWhenReady);
@@ -215,6 +433,10 @@ public class VideoPlayer extends FrameLayout {
     this.playerCallback = playerCallback;
   }
 
+  public void setPlayerPositionDiscontinuityCallback(@NonNull PlayerPositionDiscontinuityCallback playerPositionDiscontinuityCallback) {
+    this.playerPositionDiscontinuityCallback = playerPositionDiscontinuityCallback;
+  }
+
   /**
    * Resumes a paused video, or restarts if at end of video.
    */
@@ -227,33 +449,61 @@ public class VideoPlayer extends FrameLayout {
     }
   }
 
-  private static class ExoPlayerListener extends Player.DefaultEventListener {
-    private final Window              window;
-    private final PlayerStateCallback playerStateCallback;
+  public void disableAudioFocus() {
+    requestAudioFocus = false;
+  }
 
-    ExoPlayerListener(Window window, PlayerStateCallback playerStateCallback) {
-      this.window              = window;
-      this.playerStateCallback = playerStateCallback;
+  private @NonNull MediaItem.ClippingConfiguration getClippingConfiguration(long startMs, long endMs) {
+    return startMs != endMs ? new MediaItem.ClippingConfiguration.Builder()
+        .setStartPositionMs(startMs)
+        .setEndPositionMs(endMs)
+        .build()
+                            : MediaItem.ClippingConfiguration.UNSET;
+  }
+
+  private class ExoPlayerListener implements Player.Listener {
+
+    @Override
+    public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+      onPlaybackStateChanged(playWhenReady, exoPlayer.getPlaybackState());
     }
 
     @Override
-    public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
-      switch(playbackState) {
+    public void onPlaybackStateChanged(int playbackState) {
+      onPlaybackStateChanged(exoPlayer.getPlayWhenReady(), playbackState);
+    }
+
+    private void onPlaybackStateChanged(boolean playWhenReady, int playbackState) {
+      switch (playbackState) {
         case Player.STATE_IDLE:
         case Player.STATE_BUFFERING:
         case Player.STATE_ENDED:
-          window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          if (window != null) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          }
           break;
         case Player.STATE_READY:
-          if (playWhenReady) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-          } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          if (window != null) {
+            if (playWhenReady) {
+              window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+              window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
           }
           notifyPlayerReady();
           break;
         default:
           break;
+      }
+    }
+
+    @Override
+    public void onPositionDiscontinuity(@NonNull Player.PositionInfo oldPosition,
+                                        @NonNull Player.PositionInfo newPosition,
+                                        int reason)
+    {
+      if (playerPositionDiscontinuityCallback != null) {
+        playerPositionDiscontinuityCallback.onPositionDiscontinuity(VideoPlayer.this, reason);
       }
     }
 
@@ -266,14 +516,18 @@ public class VideoPlayer extends FrameLayout {
     void onPlayerReady();
   }
 
+  public interface PlayerPositionDiscontinuityCallback {
+    void onPositionDiscontinuity(@NonNull VideoPlayer player, int reason);
+  }
+
   public interface PlayerCallback {
+
+    default void onReady() {}
 
     void onPlaying();
 
     void onStopped();
-  }
 
-  private interface CreateMediaSource {
-    MediaSource create();
+    void onError(Exception e);
   }
 }

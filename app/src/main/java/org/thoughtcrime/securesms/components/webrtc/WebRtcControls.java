@@ -4,62 +4,134 @@ import android.content.Context;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.Px;
 import androidx.annotation.StringRes;
+import androidx.annotation.VisibleForTesting;
 
+import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.R;
+import org.thoughtcrime.securesms.webrtc.audio.SignalAudioManager;
+
+import java.util.Set;
+
+import static java.util.Collections.emptySet;
 
 public final class WebRtcControls {
 
   public static final WebRtcControls NONE = new WebRtcControls();
-  public static final WebRtcControls PIP  = new WebRtcControls(false, false, false, false, true, false, CallState.NONE, GroupCallState.NONE, WebRtcAudioOutput.HANDSET, null);
+  public static final WebRtcControls PIP  = new WebRtcControls(false,
+                                                               false,
+                                                               false,
+                                                               true,
+                                                               false,
+                                                               CallState.NONE,
+                                                               GroupCallState.NONE,
+                                                               null,
+                                                               FoldableState.flat(),
+                                                               SignalAudioManager.AudioDevice.NONE,
+                                                               emptySet(),
+                                                               false,
+                                                               false);
 
-  private final boolean           isRemoteVideoEnabled;
-  private final boolean           isLocalVideoEnabled;
-  private final boolean           isMoreThanOneCameraAvailable;
-  private final boolean           isBluetoothAvailable;
-  private final boolean           isInPipMode;
-  private final boolean           hasAtLeastOneRemote;
-  private final CallState         callState;
-  private final GroupCallState    groupCallState;
-  private final WebRtcAudioOutput audioOutput;
-  private final Long              participantLimit;
+  private final boolean                             isRemoteVideoEnabled;
+  private final boolean                             isLocalVideoEnabled;
+  private final boolean                             isMoreThanOneCameraAvailable;
+  private final boolean                             isInPipMode;
+  private final boolean                             hasAtLeastOneRemote;
+  private final CallState                           callState;
+  private final GroupCallState                      groupCallState;
+  private final Long                                participantLimit;
+  private final FoldableState                       foldableState;
+  private final SignalAudioManager.AudioDevice      activeDevice;
+  private final Set<SignalAudioManager.AudioDevice> availableDevices;
+  private final boolean                             isCallLink;
+  private final boolean                             hasParticipantOverflow;
 
   private WebRtcControls() {
-    this(false, false, false, false, false, false, CallState.NONE, GroupCallState.NONE, WebRtcAudioOutput.HANDSET, null);
+    this(false,
+         false,
+         false,
+         false,
+         false,
+         CallState.NONE,
+         GroupCallState.NONE,
+         null,
+         FoldableState.flat(),
+         SignalAudioManager.AudioDevice.NONE,
+         emptySet(),
+         false,
+         false);
   }
 
-  WebRtcControls(boolean isLocalVideoEnabled,
+  public WebRtcControls(boolean isLocalVideoEnabled,
                  boolean isRemoteVideoEnabled,
                  boolean isMoreThanOneCameraAvailable,
-                 boolean isBluetoothAvailable,
                  boolean isInPipMode,
                  boolean hasAtLeastOneRemote,
                  @NonNull CallState callState,
                  @NonNull GroupCallState groupCallState,
-                 @NonNull WebRtcAudioOutput audioOutput,
-                 @Nullable Long participantLimit)
+                 @Nullable Long participantLimit,
+                 @NonNull FoldableState foldableState,
+                 @NonNull SignalAudioManager.AudioDevice activeDevice,
+                 @NonNull Set<SignalAudioManager.AudioDevice> availableDevices,
+                 boolean isCallLink,
+                 boolean hasParticipantOverflow)
   {
     this.isLocalVideoEnabled          = isLocalVideoEnabled;
     this.isRemoteVideoEnabled         = isRemoteVideoEnabled;
-    this.isBluetoothAvailable         = isBluetoothAvailable;
     this.isMoreThanOneCameraAvailable = isMoreThanOneCameraAvailable;
     this.isInPipMode                  = isInPipMode;
     this.hasAtLeastOneRemote          = hasAtLeastOneRemote;
     this.callState                    = callState;
     this.groupCallState               = groupCallState;
-    this.audioOutput                  = audioOutput;
     this.participantLimit             = participantLimit;
+    this.foldableState                = foldableState;
+    this.activeDevice                 = activeDevice;
+    this.availableDevices             = availableDevices;
+    this.isCallLink                   = isCallLink;
+    this.hasParticipantOverflow       = hasParticipantOverflow;
   }
 
-  boolean displayErrorControls() {
+  public @NonNull WebRtcControls withFoldableState(FoldableState foldableState) {
+    return new WebRtcControls(isLocalVideoEnabled,
+                              isRemoteVideoEnabled,
+                              isMoreThanOneCameraAvailable,
+                              isInPipMode,
+                              hasAtLeastOneRemote,
+                              callState,
+                              groupCallState,
+                              participantLimit,
+                              foldableState,
+                              activeDevice,
+                              availableDevices,
+                              isCallLink,
+                              hasParticipantOverflow);
+  }
+
+  /**
+   * This is only true at the very start of a call and will then never be true again
+   */
+  public boolean hideControlsSheetInitially() {
+    return displayIncomingCallButtons() || callState == CallState.NONE || isHandledElsewhere();
+  }
+
+  public boolean displayErrorControls() {
     return isError();
   }
 
-  boolean displayStartCallControls() {
+  public boolean displayStartCallControls() {
     return isPreJoin();
   }
 
-  @StringRes int getStartCallButtonText() {
+  public boolean adjustForFold() {
+    return foldableState.isFolded();
+  }
+
+  public @Px int getFold() {
+    return foldableState.getFoldPoint();
+  }
+  
+  public @StringRes int getStartCallButtonText() {
     if (isGroupCall()) {
       if (groupCallState == GroupCallState.FULL) {
         return R.string.WebRtcCallView__call_is_full;
@@ -70,83 +142,120 @@ public final class WebRtcControls {
     return R.string.WebRtcCallView__start_call;
   }
 
-  boolean isStartCallEnabled() {
+  public boolean isStartCallEnabled() {
     return groupCallState != GroupCallState.FULL;
   }
 
-  boolean displayGroupCallFull() {
+  public boolean displayGroupCallFull() {
     return groupCallState == GroupCallState.FULL;
   }
 
-  @NonNull String getGroupCallFullMessage(@NonNull Context context) {
+  public @NonNull String getGroupCallFullMessage(@NonNull Context context) {
     if (participantLimit != null) {
       return context.getString(R.string.WebRtcCallView__the_maximum_number_of_d_participants_has_been_Reached_for_this_call, participantLimit);
     }
     return "";
   }
 
-  boolean displayGroupMembersButton() {
-    return groupCallState.isAtLeast(GroupCallState.CONNECTING);
+  public boolean displayGroupMembersButton() {
+    return (groupCallState.isAtLeast(GroupCallState.CONNECTING) && hasAtLeastOneRemote) || groupCallState.isAtLeast(GroupCallState.FULL);
   }
 
-  boolean displayEndCall() {
-    return isAtLeastOutgoing();
+  public boolean displayEndCall() {
+    return isAtLeastOutgoing() || callState == CallState.RECONNECTING;
   }
 
-  boolean displayMuteAudio() {
+  public boolean displayOverflow() {
+    return isAtLeastOutgoing() && hasAtLeastOneRemote && isGroupCall() && groupCallState == GroupCallState.CONNECTED;
+  }
+
+  public boolean displayMuteAudio() {
     return isPreJoin() || isAtLeastOutgoing();
   }
 
-  boolean displayVideoToggle() {
+  public boolean displayVideoToggle() {
     return isPreJoin() || isAtLeastOutgoing();
   }
 
-  boolean displayAudioToggle() {
-    return (isPreJoin() || isAtLeastOutgoing()) && (!isLocalVideoEnabled || isBluetoothAvailable);
+  public boolean displayAudioToggle() {
+    return (isPreJoin() || isAtLeastOutgoing()) && (!isLocalVideoEnabled || isBluetoothHeadsetAvailableForAudioToggle() || isWiredHeadsetAvailableForAudioToggle());
   }
 
-  boolean displayCameraToggle() {
-    return (isPreJoin() || isAtLeastOutgoing()) && isLocalVideoEnabled && isMoreThanOneCameraAvailable;
+  public boolean displayCameraToggle() {
+    return (isPreJoin() || (isAtLeastOutgoing() && !hasAtLeastOneRemote)) && isLocalVideoEnabled && isMoreThanOneCameraAvailable && !isInPipMode;
   }
 
-  boolean displayRemoteVideoRecycler() {
-    return isOngoing();
+  public boolean displayRemoteVideoRecycler() {
+    return isOngoing() && hasParticipantOverflow;
   }
 
-  boolean displayAnswerWithAudio() {
+  public boolean displayAnswerWithoutVideo() {
     return isIncoming() && isRemoteVideoEnabled;
   }
 
-  boolean displayIncomingCallButtons() {
+  public boolean displayIncomingCallButtons() {
     return isIncoming();
   }
 
-  boolean enableHandsetInAudioToggle() {
+  public boolean isEarpieceAvailableForAudioToggle() {
     return !isLocalVideoEnabled;
   }
 
-  boolean enableHeadsetInAudioToggle() {
-    return isBluetoothAvailable;
+  public boolean isBluetoothHeadsetAvailableForAudioToggle() {
+    return availableDevices.contains(SignalAudioManager.AudioDevice.BLUETOOTH);
   }
 
-  boolean isFadeOutEnabled() {
-    return isAtLeastOutgoing() && isRemoteVideoEnabled;
+  public boolean isWiredHeadsetAvailableForAudioToggle() {
+    return availableDevices.contains(SignalAudioManager.AudioDevice.WIRED_HEADSET);
   }
 
-  boolean displaySmallOngoingCallButtons() {
-    return isAtLeastOutgoing() && displayAudioToggle() && displayCameraToggle();
+  public boolean isFadeOutEnabled() {
+    return isAtLeastOutgoing() && isRemoteVideoEnabled && callState != CallState.RECONNECTING;
   }
 
-  boolean displayLargeOngoingCallButtons() {
-    return isAtLeastOutgoing() && !(displayAudioToggle() && displayCameraToggle());
+  public boolean displaySmallCallButtons() {
+    return displayedButtonCount() >= 5;
   }
 
-  boolean displayTopViews() {
+  public boolean displayTopViews() {
     return !isInPipMode;
   }
 
-  @NonNull WebRtcAudioOutput getAudioOutput() {
-    return audioOutput;
+  public boolean displayReactions() {
+    return !isInPipMode;
+  }
+
+  public boolean displayRaiseHand() {
+    return !isInPipMode;
+  }
+
+  public boolean displayWaitingToBeLetIn() {
+    return !isInPipMode && groupCallState == GroupCallState.PENDING;
+  }
+
+  public @NonNull WebRtcAudioOutput getAudioOutput() {
+    switch (activeDevice) {
+      case SPEAKER_PHONE:
+        return WebRtcAudioOutput.SPEAKER;
+      case BLUETOOTH:
+        return WebRtcAudioOutput.BLUETOOTH_HEADSET;
+      case WIRED_HEADSET:
+        return WebRtcAudioOutput.WIRED_HEADSET;
+      default:
+        return WebRtcAudioOutput.HANDSET;
+    }
+  }
+
+  public boolean showSmallHeader() {
+    return isAtLeastOutgoing() || callState == CallState.RECONNECTING;
+  }
+
+  public boolean showFullScreenShade() {
+    return isPreJoin() || isIncoming();
+  }
+
+  public boolean displayRingToggle() {
+    return isPreJoin() && isGroupCall() && !isCallLink && !hasAtLeastOneRemote;
   }
 
   private boolean isError() {
@@ -165,6 +274,10 @@ public final class WebRtcControls {
     return callState == CallState.INCOMING;
   }
 
+  private boolean isHandledElsewhere() {
+    return callState == CallState.HANDLED_ELSEWHERE;
+  }
+
   private boolean isAtLeastOutgoing() {
     return callState.isAtLeast(CallState.OUTGOING);
   }
@@ -173,10 +286,21 @@ public final class WebRtcControls {
     return groupCallState != GroupCallState.NONE;
   }
 
+  private int displayedButtonCount() {
+    return (displayAudioToggle() ? 1 : 0) +
+           (displayVideoToggle() ? 1 : 0) +
+           (displayMuteAudio() ? 1 : 0) +
+           (displayRingToggle() ? 1 : 0) +
+           (displayOverflow() ? 1 : 0) +
+           (displayEndCall() ? 1 : 0);
+  }
+
   public enum CallState {
     NONE,
     ERROR,
+    HANDLED_ELSEWHERE,
     PRE_JOIN,
+    RECONNECTING,
     INCOMING,
     OUTGOING,
     ONGOING,
@@ -193,10 +317,42 @@ public final class WebRtcControls {
     RECONNECTING,
     CONNECTING,
     FULL,
+    PENDING,
     CONNECTED;
 
     boolean isAtLeast(@SuppressWarnings("SameParameterValue") @NonNull GroupCallState other) {
       return compareTo(other) >= 0;
+    }
+  }
+
+  public static final class FoldableState {
+
+    private static final int NOT_SET = -1;
+
+    private final int foldPoint;
+
+    public FoldableState(int foldPoint) {
+      this.foldPoint = foldPoint;
+    }
+
+    public boolean isFolded() {
+      return foldPoint != NOT_SET;
+    }
+
+    public boolean isFlat() {
+      return foldPoint == NOT_SET;
+    }
+
+    public int getFoldPoint() {
+      return foldPoint;
+    }
+
+    public static @NonNull FoldableState folded(int foldPoint) {
+      return new FoldableState(foldPoint);
+    }
+
+    public static @NonNull FoldableState flat() {
+      return new FoldableState(NOT_SET);
     }
   }
 }

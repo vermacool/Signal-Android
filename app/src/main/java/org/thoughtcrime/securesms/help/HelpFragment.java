@@ -6,40 +6,54 @@ import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AnimationUtils;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.Spinner;
 import android.widget.Toast;
 
 import androidx.annotation.IdRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
-import androidx.lifecycle.ViewModelProviders;
+import androidx.appcompat.widget.Toolbar;
+import androidx.lifecycle.ViewModelProvider;
+import androidx.navigation.Navigation;
 
 import com.annimon.stream.Stream;
-import com.dd.CircularProgressButton;
 
-import org.thoughtcrime.securesms.ApplicationPreferencesActivity;
+import org.signal.core.util.ResourceUtil;
 import org.thoughtcrime.securesms.LoggingFragment;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.components.emoji.EmojiImageView;
 import org.thoughtcrime.securesms.util.CommunicationActions;
 import org.thoughtcrime.securesms.util.SupportEmailUtil;
+import org.thoughtcrime.securesms.util.Util;
 import org.thoughtcrime.securesms.util.text.AfterTextChanged;
+import org.thoughtcrime.securesms.util.views.CircularProgressMaterialButton;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class HelpFragment extends LoggingFragment {
 
-  private EditText               problem;
-  private CheckBox               includeDebugLogs;
-  private View                   debugLogInfo;
-  private View                   faq;
-  private CircularProgressButton next;
-  private View                   toaster;
-  private List<EmojiImageView>   emoji;
-  private HelpViewModel          helpViewModel;
+  public static final String START_CATEGORY_INDEX = "start_category_index";
+  public static final int    PAYMENT_INDEX        = 6;
+  public static final int    DONATION_INDEX       = 7;
+  public static final int    REMOTE_BACKUPS_INDEX = 8;
+
+  private EditText                       problem;
+  private CheckBox                       includeDebugLogs;
+  private View                           debugLogInfo;
+  private View                           faq;
+  private CircularProgressMaterialButton next;
+  private View                           toaster;
+  private List<EmojiImageView>           emoji;
+  private HelpViewModel                  helpViewModel;
+  private Spinner                        categorySpinner;
+  private ArrayAdapter<CharSequence>     categoryAdapter;
 
   @Override
   public @Nullable View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
@@ -49,6 +63,7 @@ public class HelpFragment extends LoggingFragment {
   @Override
   public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
     initializeViewModels();
+    initializeToolbar(view);
     initializeViews(view);
     initializeListeners();
     initializeObservers();
@@ -57,14 +72,13 @@ public class HelpFragment extends LoggingFragment {
   @Override
   public void onResume() {
     super.onResume();
-    ((ApplicationPreferencesActivity) getActivity()).getSupportActionBar().setTitle(R.string.preferences__help);
 
-    cancelSpinning(next);
+    next.cancelSpinning();
     problem.setEnabled(true);
   }
 
   private void initializeViewModels() {
-    helpViewModel = ViewModelProviders.of(this).get(HelpViewModel.class);
+    helpViewModel = new ViewModelProvider(this).get(HelpViewModel.class);
   }
 
   private void initializeViews(@NonNull View view) {
@@ -74,12 +88,23 @@ public class HelpFragment extends LoggingFragment {
     faq              = view.findViewById(R.id.help_fragment_faq);
     next             = view.findViewById(R.id.help_fragment_next);
     toaster          = view.findViewById(R.id.help_fragment_next_toaster);
+    categorySpinner  = view.findViewById(R.id.help_fragment_category);
     emoji            = new ArrayList<>(Feeling.values().length);
 
     for (Feeling feeling : Feeling.values()) {
       EmojiImageView emojiView = view.findViewById(feeling.getViewId());
       emojiView.setImageEmoji(feeling.getEmojiCode());
       emoji.add(view.findViewById(feeling.getViewId()));
+    }
+
+    categoryAdapter = ArrayAdapter.createFromResource(requireContext(), R.array.HelpFragment__categories_6, android.R.layout.simple_spinner_item);
+    categoryAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+
+    categorySpinner.setAdapter(categoryAdapter);
+
+    Bundle args = getArguments();
+    if (args != null) {
+      categorySpinner.setSelection(Util.clamp(args.getInt(START_CATEGORY_INDEX, 0), 0, categorySpinner.getCount() - 1));
     }
   }
 
@@ -89,7 +114,23 @@ public class HelpFragment extends LoggingFragment {
     faq.setOnClickListener(v -> launchFaq());
     debugLogInfo.setOnClickListener(v -> launchDebugLogInfo());
     next.setOnClickListener(v -> submitForm());
-    toaster.setOnClickListener(v -> Toast.makeText(requireContext(), R.string.HelpFragment__please_be_as_descriptive_as_possible, Toast.LENGTH_LONG).show());
+    toaster.setOnClickListener(v -> {
+      if (helpViewModel.getCategoryIndex() == 0) {
+        categorySpinner.startAnimation(AnimationUtils.loadAnimation(requireContext(), R.anim.shake_horizontal));
+      }
+
+      Toast.makeText(requireContext(), R.string.HelpFragment__please_be_as_descriptive_as_possible, Toast.LENGTH_LONG).show();
+    });
+    categorySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+      @Override
+      public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+        helpViewModel.onCategorySelected(position);
+      }
+
+      @Override
+      public void onNothingSelected(AdapterView<?> parent) {
+      }
+    });
   }
 
   private void initializeObservers() {
@@ -98,6 +139,11 @@ public class HelpFragment extends LoggingFragment {
       next.setEnabled(isValid);
       toaster.setVisibility(isValid ? View.GONE : View.VISIBLE);
     });
+  }
+
+  private void initializeToolbar(@NonNull View view) {
+    Toolbar toolbar = view.findViewById(R.id.toolbar);
+    toolbar.setNavigationOnClickListener(v -> Navigation.findNavController(v).navigateUp());
   }
 
   private void handleEmojiClicked(@NonNull View clicked) {
@@ -124,10 +170,10 @@ public class HelpFragment extends LoggingFragment {
   }
 
   private void submitForm() {
-    setSpinning(next);
+    next.setSpinning();
     problem.setEnabled(false);
 
-    helpViewModel.onSubmitClicked(includeDebugLogs.isChecked()).observe(this, result -> {
+    helpViewModel.onSubmitClicked(includeDebugLogs.isChecked()).observe(getViewLifecycleOwner(), result -> {
       if (result.getDebugLogUrl().isPresent()) {
         submitFormWithDebugLog(result.getDebugLogUrl().get());
       } else if (result.isError()) {
@@ -143,6 +189,7 @@ public class HelpFragment extends LoggingFragment {
                             .filter(View::isSelected)
                             .map(view -> Feeling.getByViewId(view.getId()))
                             .findFirst().orElse(null);
+
 
     CommunicationActions.openEmail(requireContext(),
                                    SupportEmailUtil.getSupportEmailAddress(requireContext()),
@@ -171,26 +218,15 @@ public class HelpFragment extends LoggingFragment {
       suffix.append(getString(feeling.getStringId()));
     }
 
+    String[] englishCategories = ResourceUtil.getEnglishResources(requireContext()).getStringArray(R.array.HelpFragment__categories_6);
+    String   category          = (helpViewModel.getCategoryIndex() >= 0 && helpViewModel.getCategoryIndex() < englishCategories.length) ? englishCategories[helpViewModel.getCategoryIndex()]
+                                                                                                                                        : categoryAdapter.getItem(helpViewModel.getCategoryIndex()).toString();
+
     return SupportEmailUtil.generateSupportEmailBody(requireContext(),
-                                                     getString(R.string.HelpFragment__signal_android_support_request),
+                                                     R.string.HelpFragment__signal_android_support_request,
+                                                     " - " + category,
                                                      problem.getText().toString() + "\n\n",
                                                      suffix.toString());
-  }
-
-  private static void setSpinning(@Nullable CircularProgressButton button) {
-    if (button != null) {
-      button.setClickable(false);
-      button.setIndeterminateProgressMode(true);
-      button.setProgress(50);
-    }
-  }
-
-  private static void cancelSpinning(@Nullable CircularProgressButton button) {
-    if (button != null) {
-      button.setProgress(0);
-      button.setIndeterminateProgressMode(false);
-      button.setClickable(true);
-    }
   }
 
   private enum Feeling {

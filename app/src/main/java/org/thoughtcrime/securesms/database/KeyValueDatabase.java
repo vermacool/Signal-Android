@@ -2,20 +2,21 @@ package org.thoughtcrime.securesms.database;
 
 import android.app.Application;
 import android.content.ContentValues;
+import android.content.Context;
 import android.database.Cursor;
 
 import androidx.annotation.NonNull;
 
-import net.sqlcipher.database.SQLiteDatabase;
-import net.sqlcipher.database.SQLiteDatabaseHook;
-import net.sqlcipher.database.SQLiteOpenHelper;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper;
 
+import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.crypto.DatabaseSecret;
 import org.thoughtcrime.securesms.crypto.DatabaseSecretProvider;
 import org.thoughtcrime.securesms.keyvalue.KeyValueDataSet;
-import org.thoughtcrime.securesms.util.CursorUtil;
-import org.thoughtcrime.securesms.util.SqlUtil;
+import org.thoughtcrime.securesms.keyvalue.KeyValuePersistentStorage;
+import org.signal.core.util.CursorUtil;
 
 import java.util.Collection;
 import java.util.Map;
@@ -26,17 +27,17 @@ import java.util.Map;
  * This is it's own separate physical database, so it cannot do joins or queries with any other
  * tables.
  */
-public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabase {
+public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabaseOpenHelper, KeyValuePersistentStorage {
 
   private static final String TAG = Log.tag(KeyValueDatabase.class);
 
   private static final int    DATABASE_VERSION = 1;
-  private static final String DATABASE_NAME    = "signal-key-value.db";
+  public  static final String DATABASE_NAME    = "signal-key-value.db";
 
   private static final String TABLE_NAME = "key_value";
   private static final String ID         = "_id";
-  private static final String KEY        = "key";
-  private static final String VALUE      = "value";
+  public  static final String KEY        = "key";
+  public  static final String VALUE      = "value";
   private static final String TYPE       = "type";
 
   private static final String CREATE_TABLE = "CREATE TABLE " + TABLE_NAME + "(" + ID    + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -46,13 +47,13 @@ public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabase
 
   private static volatile KeyValueDatabase instance;
 
-  private final Application    application;
-  private final DatabaseSecret databaseSecret;
+  private final Application application;
 
   public static @NonNull KeyValueDatabase getInstance(@NonNull Application context) {
     if (instance == null) {
       synchronized (KeyValueDatabase.class) {
         if (instance == null) {
+          SqlCipherLibraryLoader.load();
           instance = new KeyValueDatabase(context, DatabaseSecretProvider.getOrCreateDatabaseSecret(context));
         }
       }
@@ -60,23 +61,28 @@ public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabase
     return instance;
   }
 
-  public KeyValueDatabase(@NonNull Application application, @NonNull DatabaseSecret databaseSecret) {
-    super(application, DATABASE_NAME, null, DATABASE_VERSION, new SqlCipherDatabaseHook());
+  public static boolean exists(Context context) {
+    return context.getDatabasePath(DATABASE_NAME).exists();
+  }
 
-    this.application    = application;
-    this.databaseSecret = databaseSecret;
+  public static KeyValueDatabase createWithName(@NonNull Application application, @NonNull String name) {
+    return new KeyValueDatabase(application, DatabaseSecretProvider.getOrCreateDatabaseSecret(application), name);
+  }
+
+  private KeyValueDatabase(@NonNull Application application, @NonNull DatabaseSecret databaseSecret) {
+    this(application, databaseSecret, DATABASE_NAME);
+  }
+
+  private KeyValueDatabase(@NonNull Application application, @NonNull DatabaseSecret databaseSecret, @NonNull String name) {
+    super(application, name, databaseSecret.asString(), null, DATABASE_VERSION, 0, new SqlCipherErrorHandler(application, name), new SqlCipherDatabaseHook(), true);
+
+    this.application = application;
   }
 
   @Override
   public void onCreate(SQLiteDatabase db) {
     Log.i(TAG, "onCreate()");
-
     db.execSQL(CREATE_TABLE);
-
-    if (DatabaseFactory.getInstance(application).hasTable("key_value")) {
-      Log.i(TAG, "Found old key_value table. Migrating data.");
-      migrateDataFromPreviousDatabase(DatabaseFactory.getInstance(application).getRawDatabase(), db);
-    }
   }
 
   @Override
@@ -87,13 +93,10 @@ public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabase
   @Override
   public void onOpen(SQLiteDatabase db) {
     Log.i(TAG, "onOpen()");
-
-    if (DatabaseFactory.getInstance(application).hasTable("key_value")) {
-      Log.i(TAG, "Dropping original key_value table from the main database.");
-      DatabaseFactory.getInstance(application).getRawDatabase().rawExecSQL("DROP TABLE key_value");
-    }
+    db.setForeignKeyConstraintsEnabled(true);
   }
 
+  @Override
   public @NonNull KeyValueDataSet getDataSet() {
     KeyValueDataSet dataSet = new KeyValueDataSet();
 
@@ -128,6 +131,7 @@ public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabase
     return dataSet;
   }
 
+  @Override
   public void writeDataSet(@NonNull KeyValueDataSet dataSet, @NonNull Collection<String> removes) {
     SQLiteDatabase db = getWritableDatabase();
 
@@ -177,51 +181,13 @@ public class KeyValueDatabase extends SQLiteOpenHelper implements SignalDatabase
     }
   }
 
-  private @NonNull SQLiteDatabase getReadableDatabase() {
-    return getReadableDatabase(databaseSecret.asString());
-  }
-
-  private @NonNull SQLiteDatabase getWritableDatabase() {
-    return getWritableDatabase(databaseSecret.asString());
-  }
-
   @Override
   public @NonNull SQLiteDatabase getSqlCipherDatabase() {
     return getWritableDatabase();
   }
 
-  private static void migrateDataFromPreviousDatabase(@NonNull SQLiteDatabase oldDb, @NonNull SQLiteDatabase newDb) {
-    try (Cursor cursor = oldDb.rawQuery("SELECT * FROM key_value", null)) {
-      while (cursor.moveToNext()) {
-        int type = CursorUtil.requireInt(cursor, "type");
-        ContentValues values = new ContentValues();
-        values.put(KEY, CursorUtil.requireString(cursor, "key"));
-        values.put(TYPE, type);
-
-        switch (type) {
-          case 0:
-            values.put(VALUE, CursorUtil.requireBlob(cursor, "value"));
-            break;
-          case 1:
-            values.put(VALUE, CursorUtil.requireBoolean(cursor, "value"));
-            break;
-          case 2:
-            values.put(VALUE, CursorUtil.requireFloat(cursor, "value"));
-            break;
-          case 3:
-            values.put(VALUE, CursorUtil.requireInt(cursor, "value"));
-            break;
-          case 4:
-            values.put(VALUE, CursorUtil.requireLong(cursor, "value"));
-            break;
-          case 5:
-            values.put(VALUE, CursorUtil.requireString(cursor, "value"));
-            break;
-        }
-
-        newDb.insert(TABLE_NAME, null, values);
-      }
-    }
+  public void clear() {
+    getWritableDatabase().delete(TABLE_NAME, null, null);
   }
 
   private enum Type {

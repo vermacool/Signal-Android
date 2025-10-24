@@ -3,15 +3,16 @@ package org.thoughtcrime.securesms.migrations;
 import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.StickerDatabase;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.StickerTable;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.JobManager;
 import org.thoughtcrime.securesms.jobs.MultiDeviceStickerPackOperationJob;
 import org.thoughtcrime.securesms.jobs.StickerPackDownloadJob;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.stickers.BlessedPacks;
 import org.thoughtcrime.securesms.util.TextSecurePreferences;
 
@@ -49,8 +50,8 @@ public class StickerLaunchMigrationJob extends MigrationJob {
   }
 
   private static void installPack(@NonNull Context context, @NonNull BlessedPacks.Pack pack) {
-    JobManager      jobManager      = ApplicationDependencies.getJobManager();
-    StickerDatabase stickerDatabase = DatabaseFactory.getStickerDatabase(context);
+    JobManager   jobManager      = AppDependencies.getJobManager();
+    StickerTable stickerDatabase = SignalDatabase.stickers();
 
     if (stickerDatabase.isPackAvailableAsReference(pack.getPackId())) {
       stickerDatabase.markPackAsInstalled(pack.getPackId(), false);
@@ -58,7 +59,7 @@ public class StickerLaunchMigrationJob extends MigrationJob {
 
     jobManager.add(StickerPackDownloadJob.forInstall(pack.getPackId(), pack.getPackKey(), false));
 
-    if (TextSecurePreferences.isMultiDevice(context)) {
+    if (SignalStore.account().isMultiDevice()) {
       jobManager.add(new MultiDeviceStickerPackOperationJob(pack.getPackId(), pack.getPackKey(), MultiDeviceStickerPackOperationJob.Type.INSTALL));
     }
   }
@@ -66,7 +67,7 @@ public class StickerLaunchMigrationJob extends MigrationJob {
   public static class Factory implements Job.Factory<StickerLaunchMigrationJob> {
     @Override
     public @NonNull
-    StickerLaunchMigrationJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    StickerLaunchMigrationJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new StickerLaunchMigrationJob(parameters);
     }
   }

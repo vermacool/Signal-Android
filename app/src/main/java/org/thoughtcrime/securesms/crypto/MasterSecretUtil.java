@@ -25,13 +25,12 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.util.Base64;
+import org.signal.libsignal.protocol.InvalidKeyException;
+import org.signal.libsignal.protocol.ecc.ECKeyPair;
+import org.signal.libsignal.protocol.ecc.ECPrivateKey;
+import org.signal.libsignal.protocol.ecc.ECPublicKey;
+import org.signal.core.util.Base64;
 import org.thoughtcrime.securesms.util.Util;
-import org.whispersystems.libsignal.InvalidKeyException;
-import org.whispersystems.libsignal.ecc.Curve;
-import org.whispersystems.libsignal.ecc.ECKeyPair;
-import org.whispersystems.libsignal.ecc.ECPrivateKey;
-import org.whispersystems.libsignal.ecc.ECPublicKey;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -64,6 +63,8 @@ public class MasterSecretUtil {
 
   private static final String ASYMMETRIC_LOCAL_PUBLIC_DJB   = "asymmetric_master_secret_curve25519_public";
   private static final String ASYMMETRIC_LOCAL_PRIVATE_DJB  = "asymmetric_master_secret_curve25519_private";
+
+  private static SharedPreferences preferences;
 
   public static MasterSecret changeMasterSecretPassphrase(Context context,
                                                           MasterSecret masterSecret,
@@ -137,7 +138,7 @@ public class MasterSecretUtil {
       ECPrivateKey djbPrivateKey = null;
 
       if (djbPublicBytes != null) {
-        djbPublicKey = Curve.decodePoint(djbPublicBytes, 0);
+        djbPublicKey = new ECPublicKey(djbPublicBytes);
       }
 
       if (masterSecret != null) {
@@ -158,7 +159,7 @@ public class MasterSecretUtil {
                                                                       MasterSecret masterSecret)
   {
     MasterCipher masterCipher = new MasterCipher(masterSecret);
-    ECKeyPair    keyPair      = Curve.generateKeyPair();
+    ECKeyPair    keyPair      = ECKeyPair.generate();
 
     save(context, ASYMMETRIC_LOCAL_PUBLIC_DJB, keyPair.getPublicKey().serialize());
     save(context, ASYMMETRIC_LOCAL_PRIVATE_DJB, masterCipher.encryptKey(keyPair.getPrivateKey()));
@@ -192,17 +193,17 @@ public class MasterSecretUtil {
   }
 
   public static boolean hasAsymmericMasterSecret(Context context) {
-    SharedPreferences settings = context.getSharedPreferences(PREFERENCES_NAME, 0);
+    SharedPreferences settings = getSharedPreferences(context);
     return settings.contains(ASYMMETRIC_LOCAL_PUBLIC_DJB);
   }
 
   public static boolean isPassphraseInitialized(Context context) {
-    SharedPreferences preferences = context.getSharedPreferences(PREFERENCES_NAME, 0);
+    SharedPreferences preferences = getSharedPreferences(context);
     return preferences.getBoolean("passphrase_initialized", false);
   }
 
   private static void save(Context context, String key, int value) {
-    if (!context.getSharedPreferences(PREFERENCES_NAME, 0)
+    if (!getSharedPreferences(context)
                 .edit()
                 .putInt(key, value)
                 .commit())
@@ -212,9 +213,9 @@ public class MasterSecretUtil {
   }
 
   private static void save(Context context, String key, byte[] value) {
-    if (!context.getSharedPreferences(PREFERENCES_NAME, 0)
+    if (!getSharedPreferences(context)
                 .edit()
-                .putString(key, Base64.encodeBytes(value))
+                .putString(key, Base64.encodeWithPadding(value))
                 .commit())
     {
       throw new AssertionError("failed to save a shared pref in MasterSecretUtil");
@@ -222,7 +223,7 @@ public class MasterSecretUtil {
   }
 
   private static void save(Context context, String key, boolean value) {
-    if (!context.getSharedPreferences(PREFERENCES_NAME, 0)
+    if (!getSharedPreferences(context)
                 .edit()
                 .putBoolean(key, value)
                 .commit())
@@ -232,7 +233,7 @@ public class MasterSecretUtil {
   }
 
   private static byte[] retrieve(Context context, String key) throws IOException {
-    SharedPreferences settings = context.getSharedPreferences(PREFERENCES_NAME, 0);
+    SharedPreferences settings = getSharedPreferences(context);
     String encodedValue        = settings.getString(key, "");
 
     if (TextUtils.isEmpty(encodedValue)) return null;
@@ -240,7 +241,7 @@ public class MasterSecretUtil {
   }
 
   private static int retrieve(Context context, String key, int defaultValue) throws IOException {
-    SharedPreferences settings = context.getSharedPreferences(PREFERENCES_NAME, 0);
+    SharedPreferences settings = getSharedPreferences(context);
     return settings.getInt(key, defaultValue);
   }
 
@@ -369,5 +370,12 @@ public class MasterSecretUtil {
     System.arraycopy(mac,  0, result, data.length, mac.length);
 
     return result;
+  }
+
+  private static SharedPreferences getSharedPreferences(@NonNull Context context) {
+    if (preferences == null) {
+      preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE);
+    }
+    return preferences;
   }
 }

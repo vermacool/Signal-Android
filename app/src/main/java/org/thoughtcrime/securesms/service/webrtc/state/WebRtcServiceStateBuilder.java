@@ -5,20 +5,29 @@ import androidx.annotation.Nullable;
 
 import com.annimon.stream.OptionalLong;
 
+import org.checkerframework.checker.units.qual.N;
+import org.signal.ringrtc.CallId;
 import org.signal.ringrtc.GroupCall;
+import org.thoughtcrime.securesms.components.sensors.Orientation;
 import org.thoughtcrime.securesms.components.webrtc.BroadcastVideoSink;
+import org.thoughtcrime.securesms.components.webrtc.EglBaseWrapper;
 import org.thoughtcrime.securesms.events.CallParticipant;
 import org.thoughtcrime.securesms.events.CallParticipantId;
+import org.thoughtcrime.securesms.events.GroupCallSpeechEvent;
 import org.thoughtcrime.securesms.events.WebRtcViewModel;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.ringrtc.Camera;
 import org.thoughtcrime.securesms.ringrtc.CameraState;
 import org.thoughtcrime.securesms.ringrtc.RemotePeer;
+import org.thoughtcrime.securesms.service.webrtc.CallLinkDisconnectReason;
 import org.thoughtcrime.securesms.service.webrtc.WebRtcActionProcessor;
-import org.webrtc.EglBase;
+import org.thoughtcrime.securesms.webrtc.audio.SignalAudioManager;
+import org.webrtc.PeerConnection;
 
 import java.util.Collection;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Builder that creates a new {@link WebRtcServiceState} from an existing one and allows
@@ -40,8 +49,8 @@ public class WebRtcServiceStateBuilder {
     return this;
   }
 
-  public @NonNull CallSetupStateBuilder changeCallSetupState() {
-    return new CallSetupStateBuilder();
+  public @NonNull CallSetupStateBuilder changeCallSetupState(@NonNull CallId callId) {
+    return new CallSetupStateBuilder(callId);
   }
 
   public @NonNull CallInfoStateBuilder changeCallInfoState() {
@@ -56,14 +65,15 @@ public class WebRtcServiceStateBuilder {
     return new VideoStateBuilder();
   }
 
-  public @NonNull WebRtcServiceStateBuilder terminate() {
-    toBuild.callSetupState   = new CallSetupState();
+  public @NonNull WebRtcServiceStateBuilder terminate(@NonNull CallId callId) {
     toBuild.localDeviceState = new LocalDeviceState();
     toBuild.videoState       = new VideoState();
 
     CallInfoState newCallInfoState = new CallInfoState();
-    newCallInfoState.peerMap.putAll(toBuild.callInfoState.peerMap);
+    newCallInfoState.getPeerMap().putAll(toBuild.callInfoState.getPeerMap());
     toBuild.callInfoState = newCallInfoState;
+
+    toBuild.callSetupStates.remove(callId);
 
     return this;
   }
@@ -72,7 +82,7 @@ public class WebRtcServiceStateBuilder {
     private LocalDeviceState toBuild;
 
     public LocalDeviceStateBuilder() {
-      toBuild = new LocalDeviceState(WebRtcServiceStateBuilder.this.toBuild.localDeviceState);
+      toBuild = WebRtcServiceStateBuilder.this.toBuild.localDeviceState.duplicate();
     }
 
     public @NonNull WebRtcServiceStateBuilder commit() {
@@ -86,30 +96,77 @@ public class WebRtcServiceStateBuilder {
     }
 
     public @NonNull LocalDeviceStateBuilder cameraState(@NonNull CameraState cameraState) {
-      toBuild.cameraState = cameraState;
+      toBuild.setCameraState(cameraState);
       return this;
     }
 
     public @NonNull LocalDeviceStateBuilder isMicrophoneEnabled(boolean enabled) {
-      toBuild.microphoneEnabled = enabled;
+      toBuild.setMicrophoneEnabled(enabled);
+      if (enabled) {
+        // Clear any remote mute attribution.
+        toBuild.setRemoteMutedBy(null);
+      }
       return this;
     }
 
-    public @NonNull LocalDeviceStateBuilder isBluetoothAvailable(boolean available) {
-      toBuild.bluetoothAvailable = available;
+    public @NonNull LocalDeviceStateBuilder setOrientation(@NonNull Orientation orientation) {
+      toBuild.setOrientation(orientation);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setLandscapeEnabled(boolean isLandscapeEnabled) {
+      toBuild.setLandscapeEnabled(isLandscapeEnabled);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setDeviceOrientation(@NonNull Orientation deviceOrientation) {
+      toBuild.setDeviceOrientation(deviceOrientation);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setActiveDevice(@NonNull SignalAudioManager.AudioDevice audioDevice) {
+      toBuild.setActiveDevice(audioDevice);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setAvailableDevices(@NonNull Set<SignalAudioManager.AudioDevice> availableDevices) {
+      toBuild.setAvailableDevices(availableDevices);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setBluetoothPermissionDenied(boolean bluetoothPermissionDenied) {
+      toBuild.setBluetoothPermissionDenied(bluetoothPermissionDenied);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setNetworkConnectionType(@NonNull PeerConnection.AdapterType type) {
+      toBuild.setNetworkConnectionType(type);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setHandRaisedTimestamp(long handRaisedTimestamp) {
+      toBuild.setHandRaisedTimestamp(handRaisedTimestamp);
+      return this;
+    }
+
+    public @NonNull LocalDeviceStateBuilder setRemoteMutedBy(@NonNull CallParticipant participant) {
+      toBuild.setRemoteMutedBy(participant);
+      toBuild.setMicrophoneEnabled(false);
       return this;
     }
   }
 
   public class CallSetupStateBuilder {
     private CallSetupState toBuild;
+    private CallId         callId;
 
-    public CallSetupStateBuilder() {
-      toBuild = new CallSetupState(WebRtcServiceStateBuilder.this.toBuild.callSetupState);
+    public CallSetupStateBuilder(@NonNull CallId callId) {
+      this.toBuild = WebRtcServiceStateBuilder.this.toBuild.getCallSetupState(callId).duplicate();
+      this.callId  = callId;
     }
 
     public @NonNull WebRtcServiceStateBuilder commit() {
-      WebRtcServiceStateBuilder.this.toBuild.callSetupState = toBuild;
+      WebRtcServiceStateBuilder.this.toBuild.callSetupStates.put(callId, toBuild);
       return WebRtcServiceStateBuilder.this;
     }
 
@@ -119,22 +176,58 @@ public class WebRtcServiceStateBuilder {
     }
 
     public @NonNull CallSetupStateBuilder enableVideoOnCreate(boolean enableVideoOnCreate) {
-      toBuild.enableVideoOnCreate = enableVideoOnCreate;
+      toBuild.setEnableVideoOnCreate(enableVideoOnCreate);
       return this;
     }
 
     public @NonNull CallSetupStateBuilder isRemoteVideoOffer(boolean isRemoteVideoOffer) {
-      toBuild.isRemoteVideoOffer = isRemoteVideoOffer;
+      toBuild.setRemoteVideoOffer(isRemoteVideoOffer);
       return this;
     }
 
     public @NonNull CallSetupStateBuilder acceptWithVideo(boolean acceptWithVideo) {
-      toBuild.acceptWithVideo = acceptWithVideo;
+      toBuild.setAcceptWithVideo(acceptWithVideo);
       return this;
     }
 
     public @NonNull CallSetupStateBuilder sentJoinedMessage(boolean sentJoinedMessage) {
-      toBuild.sentJoinedMessage = sentJoinedMessage;
+      toBuild.setSentJoinedMessage(sentJoinedMessage);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder setRingGroup(boolean ringGroup) {
+      toBuild.setRingGroup(ringGroup);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder ringId(long ringId) {
+      toBuild.setRingId(ringId);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder ringerRecipient(@NonNull Recipient ringerRecipient) {
+      toBuild.setRingerRecipient(ringerRecipient);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder waitForTelecom(boolean waitForTelecom) {
+      toBuild.setWaitForTelecom(waitForTelecom);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder telecomApproved(boolean telecomApproved) {
+      toBuild.setTelecomApproved(telecomApproved);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder iceServers(Collection<PeerConnection.IceServer> iceServers) {
+      toBuild.getIceServers().clear();
+      toBuild.getIceServers().addAll(iceServers);
+      return this;
+    }
+
+    public @NonNull CallSetupStateBuilder alwaysTurn(boolean isAlwaysTurn) {
+      toBuild.setAlwaysTurnServers(isAlwaysTurn);
       return this;
     }
   }
@@ -156,7 +249,7 @@ public class WebRtcServiceStateBuilder {
       return WebRtcServiceStateBuilder.this.build();
     }
 
-    public @NonNull VideoStateBuilder eglBase(@Nullable EglBase eglBase) {
+    public @NonNull VideoStateBuilder eglBase(@Nullable EglBaseWrapper eglBase) {
       toBuild.eglBase = eglBase;
       return this;
     }
@@ -176,7 +269,7 @@ public class WebRtcServiceStateBuilder {
     private CallInfoState toBuild;
 
     public CallInfoStateBuilder() {
-      toBuild = new CallInfoState(WebRtcServiceStateBuilder.this.toBuild.callInfoState);
+      toBuild = WebRtcServiceStateBuilder.this.toBuild.callInfoState.duplicate();
     }
 
     public @NonNull WebRtcServiceStateBuilder commit() {
@@ -190,82 +283,112 @@ public class WebRtcServiceStateBuilder {
     }
 
     public @NonNull CallInfoStateBuilder callState(@NonNull WebRtcViewModel.State callState) {
-      toBuild.callState = callState;
+      toBuild.setCallState(callState);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder callRecipient(@NonNull Recipient callRecipient) {
-      toBuild.callRecipient = callRecipient;
+      toBuild.setCallRecipient(callRecipient);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder callConnectedTime(long callConnectedTime) {
-      toBuild.callConnectedTime = callConnectedTime;
+      toBuild.setCallConnectedTime(callConnectedTime);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder putParticipant(@NonNull CallParticipantId callParticipantId, @NonNull CallParticipant callParticipant) {
-      toBuild.remoteParticipants.put(callParticipantId, callParticipant);
+      toBuild.getRemoteCallParticipantsMap().put(callParticipantId, callParticipant);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder putParticipant(@NonNull Recipient recipient, @NonNull CallParticipant callParticipant) {
-      toBuild.remoteParticipants.put(new CallParticipantId(recipient), callParticipant);
+      toBuild.getRemoteCallParticipantsMap().put(new CallParticipantId(recipient), callParticipant);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder clearParticipantMap() {
-      toBuild.remoteParticipants.clear();
+      toBuild.getRemoteCallParticipantsMap().clear();
       return this;
     }
 
     public @NonNull CallInfoStateBuilder putRemotePeer(@NonNull RemotePeer remotePeer) {
-      toBuild.peerMap.put(remotePeer.hashCode(), remotePeer);
+      toBuild.getPeerMap().put(remotePeer.hashCode(), remotePeer);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder clearPeerMap() {
-      toBuild.peerMap.clear();
+      toBuild.getPeerMap().clear();
       return this;
     }
 
     public @NonNull CallInfoStateBuilder removeRemotePeer(@NonNull RemotePeer remotePeer) {
-      toBuild.peerMap.remove(remotePeer.hashCode());
+      toBuild.getPeerMap().remove(remotePeer.hashCode());
       return this;
     }
 
     public @NonNull CallInfoStateBuilder activePeer(@Nullable RemotePeer activePeer) {
-      toBuild.activePeer = activePeer;
+      toBuild.setActivePeer(activePeer);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder groupCall(@Nullable GroupCall groupCall) {
-      toBuild.groupCall = groupCall;
+      toBuild.setGroupCall(groupCall);
       return this;
     }
 
-    public @NonNull CallInfoStateBuilder groupCallState(@Nullable WebRtcViewModel.GroupCallState groupState) {
-      toBuild.groupState = groupState;
+    public @NonNull CallInfoStateBuilder groupCallState(@NonNull WebRtcViewModel.GroupCallState groupState) {
+      toBuild.setGroupState(groupState);
       return this;
     }
 
-    public @NonNull CallInfoStateBuilder addIdentityChangedRecipient(@NonNull RecipientId id) {
-      toBuild.identityChangedRecipients.add(id);
+    public @NonNull CallInfoStateBuilder addIdentityChangedRecipients(@NonNull Collection<RecipientId> id) {
+      toBuild.getIdentityChangedRecipients().addAll(id);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder removeIdentityChangedRecipients(@NonNull Collection<RecipientId> ids) {
-      toBuild.identityChangedRecipients.removeAll(ids);
+      toBuild.getIdentityChangedRecipients().removeAll(ids);
       return this;
     }
 
     public @NonNull CallInfoStateBuilder remoteDevicesCount(long remoteDevicesCount) {
-      toBuild.remoteDevicesCount = OptionalLong.of(remoteDevicesCount);
+      toBuild.setRemoteDevicesCount(OptionalLong.of(remoteDevicesCount));
       return this;
     }
 
     public @NonNull CallInfoStateBuilder participantLimit(@Nullable Long participantLimit) {
-      toBuild.participantLimit = participantLimit;
+      toBuild.setParticipantLimit(participantLimit);
+      return this;
+    }
+
+    public @NonNull CallInfoStateBuilder setCallLinkPendingParticipants(@NonNull List<Recipient> pendingParticipants) {
+      toBuild.setPendingParticipants(toBuild.getPendingParticipants().withRecipients(pendingParticipants));
+      return this;
+    }
+
+    public @NonNull CallInfoStateBuilder setCallLinkPendingParticipantApproved(@NonNull Recipient participant) {
+      toBuild.setPendingParticipants(toBuild.getPendingParticipants().withApproval(participant));
+      return this;
+    }
+
+    public @NonNull CallInfoStateBuilder setCallLinkPendingParticipantRejected(@NonNull Recipient participant) {
+      toBuild.setPendingParticipants(toBuild.getPendingParticipants().withDenial(participant));
+      return this;
+    }
+
+    public @NonNull CallInfoStateBuilder setCallLinkDisconnectReason(@Nullable CallLinkDisconnectReason callLinkDisconnectReason) {
+      toBuild.setCallLinkDisconnectReason(callLinkDisconnectReason);
+      return this;
+    }
+
+    public @NonNull CallInfoStateBuilder setGroupCallEndReason(@Nullable GroupCall.GroupCallEndReason groupCallEndReason) {
+      toBuild.setGroupCallEndReason(groupCallEndReason);
+      return this;
+    }
+
+    public @NonNull CallInfoStateBuilder setGroupCallSpeechEvent(@Nullable GroupCallSpeechEvent groupCallSpeechEvent) {
+      toBuild.setGroupCallSpeechEvent(groupCallSpeechEvent);
       return this;
     }
   }

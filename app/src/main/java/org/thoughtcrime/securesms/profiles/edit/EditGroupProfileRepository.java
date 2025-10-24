@@ -9,7 +9,9 @@ import androidx.core.util.Consumer;
 
 import org.signal.core.util.StreamUtil;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
+import org.thoughtcrime.securesms.conversation.colors.AvatarColor;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.model.GroupRecord;
 import org.thoughtcrime.securesms.groups.GroupChangeException;
 import org.thoughtcrime.securesms.groups.GroupId;
 import org.thoughtcrime.securesms.groups.GroupManager;
@@ -17,10 +19,10 @@ import org.thoughtcrime.securesms.profiles.AvatarHelper;
 import org.thoughtcrime.securesms.profiles.ProfileName;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.recipients.RecipientId;
-import org.thoughtcrime.securesms.util.concurrent.SimpleTask;
-import org.whispersystems.libsignal.util.guava.Optional;
+import org.signal.core.util.concurrent.SimpleTask;
 
 import java.io.IOException;
+import java.util.Optional;
 
 class EditGroupProfileRepository implements EditProfileRepository {
 
@@ -32,6 +34,11 @@ class EditGroupProfileRepository implements EditProfileRepository {
   EditGroupProfileRepository(@NonNull Context context, @NonNull GroupId groupId) {
     this.context = context.getApplicationContext();
     this.groupId = groupId;
+  }
+
+  @Override
+  public void getCurrentAvatarColor(@NonNull Consumer<AvatarColor> avatarColorConsumer) {
+    SimpleTask.run(() -> Recipient.resolved(getRecipientId()).getAvatarColor(), avatarColorConsumer::accept);
   }
 
   @Override
@@ -68,27 +75,41 @@ class EditGroupProfileRepository implements EditProfileRepository {
       RecipientId recipientId = getRecipientId();
       Recipient   recipient   = Recipient.resolved(recipientId);
 
-      return DatabaseFactory.getGroupDatabase(context)
-                            .getGroup(recipientId)
-                            .transform(groupRecord -> {
+      return SignalDatabase.groups()
+                           .getGroup(recipientId)
+                           .map(groupRecord -> {
                               String title = groupRecord.getTitle();
                               return title == null ? "" : title;
                             })
-                            .or(() -> recipient.getName(context));
+                           .orElseGet(() -> recipient.getGroupName(context));
     }, nameConsumer::accept);
+  }
+
+  @Override
+  public void getCurrentDescription(@NonNull Consumer<String> descriptionConsumer) {
+    SimpleTask.run(() -> {
+      RecipientId recipientId = getRecipientId();
+
+      return SignalDatabase.groups()
+                           .getGroup(recipientId)
+                           .map(GroupRecord::getDescription)
+                           .orElse("");
+    }, descriptionConsumer::accept);
   }
 
   @Override
   public void uploadProfile(@NonNull ProfileName profileName,
                             @NonNull String displayName,
                             boolean displayNameChanged,
+                            @NonNull String description,
+                            boolean descriptionChanged,
                             @Nullable byte[] avatar,
                             boolean avatarChanged,
                             @NonNull Consumer<UploadResult> uploadResultConsumer)
   {
     SimpleTask.run(() -> {
       try {
-        GroupManager.updateGroupDetails(context, groupId, avatar, avatarChanged, displayName, displayNameChanged);
+        GroupManager.updateGroupDetails(context, groupId, avatar, avatarChanged, displayName, displayNameChanged, description, descriptionChanged);
 
         return UploadResult.SUCCESS;
       } catch (GroupChangeException | IOException e) {
@@ -100,14 +121,12 @@ class EditGroupProfileRepository implements EditProfileRepository {
 
   @Override
   public void getCurrentUsername(@NonNull Consumer<Optional<String>> callback) {
-    callback.accept(Optional.absent());
+    callback.accept(Optional.empty());
   }
 
   @WorkerThread
   private RecipientId getRecipientId() {
-    return DatabaseFactory.getRecipientDatabase(context).getByGroupId(groupId)
-                          .or(() -> {
-                            throw new AssertionError("Recipient ID for Group ID does not exist.");
-                          });
+    return SignalDatabase.recipients().getByGroupId(groupId)
+                         .orElseThrow(() -> new AssertionError("Recipient ID for Group ID does not exist."));
   }
 }

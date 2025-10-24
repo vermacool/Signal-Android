@@ -6,21 +6,27 @@ import android.content.UriMatcher;
 import android.media.MediaDataSource;
 import android.net.Uri;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import org.signal.core.util.StreamUtil;
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.BuildConfig;
+import org.thoughtcrime.securesms.components.voice.VoiceNoteDraft;
 import org.thoughtcrime.securesms.crypto.AttachmentSecret;
 import org.thoughtcrime.securesms.crypto.AttachmentSecretProvider;
 import org.thoughtcrime.securesms.crypto.ModernDecryptingPartInputStream;
 import org.thoughtcrime.securesms.crypto.ModernEncryptingPartOutputStream;
+import org.thoughtcrime.securesms.database.DraftTable;
+import org.thoughtcrime.securesms.database.SignalDatabase;
 import org.thoughtcrime.securesms.util.IOFunction;
+import org.thoughtcrime.securesms.util.Util;
 import org.thoughtcrime.securesms.video.ByteArrayMediaDataSource;
 import org.thoughtcrime.securesms.video.EncryptedMediaDataSource;
 
@@ -30,20 +36,25 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 
 /**
  * Allows for the creation and retrieval of blobs.
  */
 public class BlobProvider {
 
-  private static final String TAG = BlobProvider.class.getSimpleName();
+  private static final String TAG = Log.tag(BlobProvider.class);
 
-  private static final String MULTI_SESSION_DIRECTORY  = "multi_session_blobs";
-  private static final String SINGLE_SESSION_DIRECTORY = "single_session_blobs";
+  private static final String DRAFT_ATTACHMENTS_DIRECTORY = "draft_blobs";
+  private static final String MULTI_SESSION_DIRECTORY     = "multi_session_blobs";
+  private static final String SINGLE_SESSION_DIRECTORY    = "single_session_blobs";
+  private static final String TEMP_BACKUPS_DIRECTORY      = "temp_backups";
 
   public static final String AUTHORITY   = BuildConfig.APPLICATION_ID + ".blob";
   public static final Uri    CONTENT_URI = Uri.parse("content://" + AUTHORITY + "/blob");
@@ -64,6 +75,8 @@ public class BlobProvider {
 
   private final Map<Uri, byte[]> memoryBlobs = new HashMap<>();
 
+  private volatile boolean initialized = false;
+
 
   public static BlobProvider getInstance() {
     return INSTANCE;
@@ -83,19 +96,51 @@ public class BlobProvider {
     return new BlobBuilder(data, fileSize);
   }
 
+  public static boolean isSingleUseMemoryBlob(Uri uri) throws IOException {
+    return StorageType.decode(uri.getPathSegments().get(STORAGE_TYPE_PATH_SEGMENT)) == StorageType.SINGLE_USE_MEMORY;
+  }
+
+  public synchronized boolean hasStream(@NonNull Context context, @NonNull Uri uri) {
+    waitUntilInitialized();
+    try {
+      if (isAuthority(uri)) {
+        StorageType storageType = StorageType.decode(uri.getPathSegments().get(STORAGE_TYPE_PATH_SEGMENT));
+
+        if (storageType.isMemory()) {
+          byte[] data = memoryBlobs.get(uri);
+
+          return data != null;
+        } else {
+          String id        = uri.getPathSegments().get(ID_PATH_SEGMENT);
+          String directory = getDirectory(storageType);
+          File   file      = new File(getOrCreateDirectory(context, directory), buildFileName(id));
+
+          return file.exists();
+        }
+      }
+    } catch (IOException e) {
+      // Intentionally left blank
+    }
+    return false;
+  }
+
   /**
    * Retrieve a stream for the content with the specified URI.
+   *
    * @throws IOException If the stream fails to open or the spec of the URI doesn't match.
    */
   public synchronized @NonNull InputStream getStream(@NonNull Context context, @NonNull Uri uri) throws IOException {
+    waitUntilInitialized();
     return getStream(context, uri, 0L);
   }
 
   /**
    * Retrieve a stream for the content with the specified URI starting from the specified position.
+   *
    * @throws IOException If the stream fails to open or the spec of the URI doesn't match.
    */
   public synchronized @NonNull InputStream getStream(@NonNull Context context, @NonNull Uri uri, long position) throws IOException {
+    waitUntilInitialized();
     return getBlobRepresentation(context,
                                  uri,
                                  bytes -> {
@@ -112,6 +157,7 @@ public class BlobProvider {
 
   @RequiresApi(23)
   public synchronized @NonNull MediaDataSource getMediaDataSource(@NonNull Context context, @NonNull Uri uri) throws IOException {
+    waitUntilInitialized();
     return getBlobRepresentation(context,
                                  uri,
                                  ByteArrayMediaDataSource::new,
@@ -141,7 +187,7 @@ public class BlobProvider {
       } else {
         String id        = uri.getPathSegments().get(ID_PATH_SEGMENT);
         String directory = getDirectory(storageType);
-        File   file      = new File(getOrCreateCacheDirectory(context, directory), buildFileName(id));
+        File   file      = new File(getOrCreateDirectory(context, directory), buildFileName(id));
 
         return getFileRepresentation.apply(file);
       }
@@ -158,10 +204,14 @@ public class BlobProvider {
    * Delete the content with the specified URI.
    */
   public synchronized void delete(@NonNull Context context, @NonNull Uri uri) {
+    waitUntilInitialized();
+
     if (!isAuthority(uri)) {
       Log.d(TAG, "Can't delete. Not the authority for uri: " + uri);
       return;
     }
+
+    Log.d(TAG, "Deleting " + getId(uri));
 
     try {
       StorageType storageType = StorageType.decode(uri.getPathSegments().get(STORAGE_TYPE_PATH_SEGMENT));
@@ -171,24 +221,104 @@ public class BlobProvider {
       } else {
         String id        = uri.getPathSegments().get(ID_PATH_SEGMENT);
         String directory = getDirectory(storageType);
-        File   file      = new File(getOrCreateCacheDirectory(context, directory), buildFileName(id));
+        File   file      = new File(getOrCreateDirectory(context, directory), buildFileName(id));
 
-        if (!file.delete()) {
+        if (file.delete()) {
+          Log.d(TAG, "Successfully deleted " + getId(uri));
+        } else {
           throw new IOException("File wasn't deleted.");
         }
       }
     } catch (IOException e) {
-      Log.w(TAG, "Failed to delete uri: " + uri, e);
+      Log.w(TAG, "Failed to delete uri: " + getId(uri), e);
     }
   }
 
   /**
-   * Indicates a new app session has started, allowing old single-session blobs to be deleted.
+   * Allows the class to be initialized. Part of this initialization is deleting any leftover
+   * single-session blobs from the previous session. However, this class defers that work to a
+   * background thread, so callers don't have to worry about it.
    */
-  public synchronized void onSessionStart(@NonNull Context context) {
-    File directory = getOrCreateCacheDirectory(context, SINGLE_SESSION_DIRECTORY);
-    for (File file : directory.listFiles()) {
-      file.delete();
+  @AnyThread
+  public synchronized void initialize(@NonNull Context context) {
+    SignalExecutors.BOUNDED.execute(() -> {
+      synchronized (this) {
+        File   directory = getOrCreateDirectory(context, SINGLE_SESSION_DIRECTORY);
+        File[] files     = directory.listFiles();
+
+        if (files != null) {
+          for (File file : files) {
+            if (file.delete()) {
+              Log.d(TAG, "Deleted single-session file: " + file.getName());
+            } else {
+              Log.w(TAG, "Failed to delete single-session file! " + file.getName());
+            }
+          }
+        } else {
+          Log.w(TAG, "Null directory listing!");
+        }
+
+        deleteOrphanedDraftFiles(context);
+
+        Log.i(TAG, "Initialized.");
+        initialized = true;
+        notifyAll();
+      }
+    });
+  }
+
+  @WorkerThread
+  public synchronized void clearTemporaryBackupsDirectory(@NonNull Context context) {
+    File   directory = getOrCreateDirectory(context, TEMP_BACKUPS_DIRECTORY);
+    File[] files     = directory.listFiles();
+
+    if (files != null) {
+      for (File file : files) {
+        if (file.delete()) {
+          Log.d(TAG, "Deleted temporary backup file: " + file.getName());
+        } else {
+          Log.w(TAG, "Failed to delete temporary backup file: " + file.getName());
+        }
+      }
+    } else {
+      Log.w(TAG, "Null directory listing!");
+    }
+  }
+
+  @VisibleForTesting
+  public synchronized byte[] getMemoryBlob(@NonNull Uri uri) {
+    return memoryBlobs.get(uri);
+  }
+
+  private static void deleteOrphanedDraftFiles(@NonNull Context context) {
+    File   directory = getOrCreateDirectory(context, DRAFT_ATTACHMENTS_DIRECTORY);
+    File[] files     = directory.listFiles();
+
+    if (files == null || files.length == 0) {
+      Log.d(TAG, "No attachment drafts exist. Skipping.");
+      return;
+    }
+
+    DraftTable        draftDatabase   = SignalDatabase.drafts();
+    DraftTable.Drafts voiceNoteDrafts = draftDatabase.getAllVoiceNoteDrafts();
+
+    @SuppressWarnings("ConstantConditions")
+    List<String> draftFileNames = voiceNoteDrafts.stream()
+                                                 .map(VoiceNoteDraft::fromDraft)
+                                                 .map(VoiceNoteDraft::getUri)
+                                                 .map(BlobProvider::getId)
+                                                 .filter(Objects::nonNull)
+                                                 .map(BlobProvider::buildFileName)
+                                                 .collect(Collectors.toList());
+
+    for (final File file : files) {
+      if (!draftFileNames.contains(file.getName())) {
+        if (file.delete()) {
+          Log.d(TAG, "Deleted orphaned attachment draft: " + file.getName());
+        } else {
+          Log.d(TAG, "Failed to delete orphaned attachment draft: " + file.getName());
+        }
+      }
     }
   }
 
@@ -217,6 +347,13 @@ public class BlobProvider {
     return null;
   }
 
+  private static @Nullable String getId(@NonNull Uri uri) {
+    if (isAuthority(uri)) {
+      return Uri.encode(uri.getPathSegments().get(ID_PATH_SEGMENT));
+    }
+    return null;
+  }
+
   @WorkerThread
   public long calculateFileSize(@NonNull Context context, @NonNull Uri uri) {
     if (!isAuthority(uri)) {
@@ -239,51 +376,43 @@ public class BlobProvider {
   private synchronized @NonNull Uri writeBlobSpecToDisk(@NonNull Context context, @NonNull BlobSpec blobSpec)
       throws IOException
   {
-    CountDownLatch               latch     = new CountDownLatch(1);
-    AtomicReference<IOException> exception = new AtomicReference<>(null);
-    Uri                          uri       = writeBlobSpecToDiskAsync(context, blobSpec, latch::countDown, exception::set);
+    waitUntilInitialized();
 
+    Future<Uri> uriFuture = writeBlobSpecToDiskAsync(context, blobSpec);
     try {
-      latch.await();
-    } catch (InterruptedException e) {
-      throw new IOException(e);
+      return uriFuture.get();
+    } catch (ExecutionException | InterruptedException e) {
+      Log.e(TAG, "Error writing blob spec to disk", e);
+      if (e.getCause() instanceof IOException) {
+        throw (IOException) e.getCause();
+      } else {
+        throw new IOException(e);
+      }
     }
-
-    if (exception.get() != null) {
-      throw exception.get();
-    }
-
-    return uri;
   }
 
 
   @WorkerThread
-  private synchronized @NonNull Uri writeBlobSpecToDiskAsync(@NonNull Context context,
-                                                             @NonNull BlobSpec blobSpec,
-                                                             @Nullable SuccessListener successListener,
-                                                             @Nullable ErrorListener errorListener)
+  private synchronized @NonNull Future<Uri> writeBlobSpecToDiskAsync(@NonNull Context context, @NonNull BlobSpec blobSpec)
       throws IOException
   {
     AttachmentSecret attachmentSecret = AttachmentSecretProvider.getInstance(context).getOrCreateAttachmentSecret();
     String           directory        = getDirectory(blobSpec.getStorageType());
-    File             outputFile       = new File(getOrCreateCacheDirectory(context, directory), buildFileName(blobSpec.id));
+    File             outputFile       = new File(getOrCreateDirectory(context, directory), buildFileName(blobSpec.id));
     OutputStream     outputStream     = ModernEncryptingPartOutputStream.createFor(attachmentSecret, outputFile, true).second;
 
-    SignalExecutors.UNBOUNDED.execute(() -> {
+    final Uri uri = buildUri(blobSpec);
+
+    return SignalExecutors.BOUNDED.submit(() -> {
       try {
         StreamUtil.copy(blobSpec.getData(), outputStream);
-
-        if (successListener != null) {
-          successListener.onSuccess();
-        }
+        return uri;
       } catch (IOException e) {
-        if (errorListener != null) {
-          errorListener.onError(e);
-        }
+        delete(context, uri);
+        Log.w(TAG, "Error during write!", e);
+        throw e;
       }
     });
-
-    return buildUri(blobSpec);
   }
 
   private synchronized @NonNull Uri writeBlobSpecToMemory(@NonNull BlobSpec blobSpec, @NonNull byte[] data) {
@@ -293,10 +422,23 @@ public class BlobProvider {
   }
 
   private static @NonNull String buildFileName(@NonNull String id) {
-    return id + ".blob";
+    return Uri.encode(id) + ".blob";
   }
 
   private static @NonNull String getDirectory(@NonNull StorageType storageType) {
+    switch (storageType) {
+      case SINGLE_USE_MEMORY:
+      case SINGLE_SESSION_MEMORY:
+        throw new IllegalArgumentException("In-Memory Blobs do not have directories.");
+      case SINGLE_SESSION_DISK:
+        return SINGLE_SESSION_DIRECTORY;
+      case MULTI_SESSION_DISK:
+        return MULTI_SESSION_DIRECTORY;
+      case ATTACHMENT_DRAFT:
+        return DRAFT_ATTACHMENTS_DIRECTORY;
+      case TEMP_BACKUPS:
+        return TEMP_BACKUPS_DIRECTORY;
+    }
     return storageType == StorageType.MULTI_SESSION_DISK ? MULTI_SESSION_DIRECTORY : SINGLE_SESSION_DIRECTORY;
   }
 
@@ -310,13 +452,34 @@ public class BlobProvider {
                       .build();
   }
 
-  private static File getOrCreateCacheDirectory(@NonNull Context context, @NonNull String directory) {
-    File file = new File(context.getCacheDir(), directory);
-    if (!file.exists()) {
-      file.mkdir();
-    }
+  private static File getOrCreateDirectory(@NonNull Context context, @NonNull String directory) {
+    return context.getDir(directory, Context.MODE_PRIVATE);
+  }
 
-    return file;
+  /**
+   * Returns a {@link File} within the appropriate directory to be cleaned up as part of
+   * normal operations. Unlike other blobs, this is just a file reference and no
+   * automatic encryption occurs when reading or writing and must be done by the caller.
+   *
+   * @return file located in the appropriate directory to be delete on app session restarts
+   */
+  public File forNonAutoEncryptingSingleSessionOnDisk(@NonNull Context context) {
+    String directory = getDirectory(StorageType.SINGLE_SESSION_DISK);
+    String id        = UUID.randomUUID().toString();
+    return new File(getOrCreateDirectory(context, directory), buildFileName(id));
+  }
+
+  /**
+   * Returns a {@link File} within the appropriate directory to persist between multiple
+   * process lifetimes. Unlike other blobs, this is just a file reference and no
+   * automatic encryption occurs when reading or writing and must be done by the caller.
+   *
+   * @return file located in the appropriate directory. The directory is periodically cleared.
+   */
+  public File forTemporaryBackup(@NonNull Context context) {
+    String directory = getDirectory(StorageType.TEMP_BACKUPS);
+    String id        = UUID.randomUUID().toString();
+    return new File(getOrCreateDirectory(context, directory), buildFileName(id));
   }
 
   public class BlobBuilder {
@@ -357,18 +520,14 @@ public class BlobProvider {
     }
 
     /**
-     * Create a blob that will exist for a single app session. An app session is defined as the
+     * Create an async blob that will exist for a single app session. An app session is defined as the
      * period from one {@link Application#onCreate()} to the next. The file will be created on disk
      * synchronously, but the data will copied asynchronously. This is helpful when the copy is
      * long-running, such as in the case of recording a voice note.
      */
     @WorkerThread
-    public Uri createForSingleSessionOnDiskAsync(@NonNull Context context,
-                                                 @Nullable SuccessListener successListener,
-                                                 @Nullable ErrorListener errorListener)
-        throws IOException
-    {
-      return writeBlobSpecToDiskAsync(context, buildBlobSpec(StorageType.SINGLE_SESSION_DISK), successListener, errorListener);
+    public Future<Uri> createForSingleSessionOnDiskAsync(@NonNull Context context) throws IOException {
+      return writeBlobSpecToDiskAsync(context, buildBlobSpec(StorageType.SINGLE_SESSION_DISK));
     }
 
     /**
@@ -384,17 +543,27 @@ public class BlobProvider {
      * Create a blob that will exist for multiple app sessions. The file will be created on disk
      * synchronously, but the data will copied asynchronously. This is helpful when the copy is
      * long-running, such as in the case of recording a voice note.
-     *
+     * <p>
      * It is the caller's responsibility to eventually call {@link BlobProvider#delete(Context, Uri)}
      * when the blob is no longer in use.
      */
     @WorkerThread
-    public Uri createForMultipleSessionsOnDiskAsync(@NonNull Context context,
-                                                    @Nullable SuccessListener successListener,
-                                                    @Nullable ErrorListener errorListener)
+    public Future<Uri> createForDraftAttachmentAsync(@NonNull Context context)
         throws IOException
     {
-      return writeBlobSpecToDiskAsync(context, buildBlobSpec(StorageType.MULTI_SESSION_DISK), successListener, errorListener);
+      return writeBlobSpecToDiskAsync(context, buildBlobSpec(StorageType.ATTACHMENT_DRAFT));
+    }
+  }
+
+  private synchronized void waitUntilInitialized() {
+    if (!initialized) {
+      Log.i(TAG, "Waiting for initialization...");
+      synchronized (this) {
+        while (!initialized) {
+          Util.wait(this, 0);
+        }
+        Log.i(TAG, "Initialization complete.");
+      }
     }
   }
 
@@ -435,16 +604,6 @@ public class BlobProvider {
     public Uri createForSingleSessionInMemory() {
       return writeBlobSpecToMemory(buildBlobSpec(StorageType.SINGLE_SESSION_MEMORY), data);
     }
-  }
-
-  public interface SuccessListener {
-    @WorkerThread
-    void onSuccess();
-  }
-
-  public interface ErrorListener {
-    @WorkerThread
-    void onError(IOException e);
   }
 
   private static class BlobSpec {
@@ -501,7 +660,9 @@ public class BlobProvider {
     SINGLE_USE_MEMORY("single-use-memory", true),
     SINGLE_SESSION_MEMORY("single-session-memory", true),
     SINGLE_SESSION_DISK("single-session-disk", false),
-    MULTI_SESSION_DISK("multi-session-disk", false);
+    MULTI_SESSION_DISK("multi-session-disk", false),
+    ATTACHMENT_DRAFT("attachment-draft", false),
+    TEMP_BACKUPS("temporary-backups", false);
 
     private final String  encoded;
     private final boolean inMemory;

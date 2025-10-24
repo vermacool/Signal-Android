@@ -2,6 +2,9 @@ package org.thoughtcrime.securesms.keyvalue;
 
 import androidx.annotation.NonNull;
 
+import java.util.Collections;
+import java.util.List;
+
 public class TooltipValues extends SignalStoreValues {
 
   private static final int GROUP_CALLING_MAX_TOOLTIP_DISPLAY_COUNT = 3;
@@ -9,7 +12,10 @@ public class TooltipValues extends SignalStoreValues {
   private static final String BLUR_HUD_ICON                    = "tooltip.blur_hud_icon";
   private static final String GROUP_CALL_SPEAKER_VIEW          = "tooltip.group_call_speaker_view";
   private static final String GROUP_CALL_TOOLTIP_DISPLAY_COUNT = "tooltip.group_call_tooltip_display_count";
-
+  private static final String MULTI_FORWARD_DIALOG             = "tooltip.multi.forward.dialog";
+  private static final String BUBBLE_OPT_OUT                   = "tooltip.bubble.opt.out";
+  private static final String PROFILE_SETTINGS_QR_CODE         = "tooltip.profile_settings_qr_code";
+  private static final String CALLING_SWITCH_CAMERA            = "tooltip.calling.switch_camera";
 
   TooltipValues(@NonNull KeyValueStore store) {
     super(store);
@@ -17,6 +23,12 @@ public class TooltipValues extends SignalStoreValues {
 
   @Override
   public void onFirstEverAppLaunch() {
+    markMultiForwardDialogSeen();
+  }
+
+  @Override
+  @NonNull List<String> getKeysToIncludeInBackup() {
+    return Collections.emptyList();
   }
 
   public boolean hasSeenBlurHudIconTooltip() {
@@ -45,5 +57,37 @@ public class TooltipValues extends SignalStoreValues {
 
   public void markGroupCallingLobbyEntered() {
     putInteger(GROUP_CALL_TOOLTIP_DISPLAY_COUNT, Integer.MAX_VALUE);
+  }
+
+  public boolean showMultiForwardDialog() {
+    return getBoolean(MULTI_FORWARD_DIALOG, true);
+  }
+
+  public void markMultiForwardDialogSeen() {
+    putBoolean(MULTI_FORWARD_DIALOG, false);
+  }
+
+  public boolean hasSeenBubbleOptOutTooltip() {
+    return getBoolean(BUBBLE_OPT_OUT, false);
+  }
+
+  public void markBubbleOptOutTooltipSeen() {
+    putBoolean(BUBBLE_OPT_OUT, true);
+  }
+
+  public boolean showProfileSettingsQrCodeTooltop() {
+    return getBoolean(PROFILE_SETTINGS_QR_CODE, true);
+  }
+
+  public void markProfileSettingsQrCodeTooltipSeen() {
+    putBoolean(PROFILE_SETTINGS_QR_CODE, false);
+  }
+
+  public boolean showCallingSwitchCameraTooltip() {
+    return getBoolean(CALLING_SWITCH_CAMERA, true);
+  }
+
+  public void markCallingSwitchCameraTooltipSeen() {
+    putBoolean(CALLING_SWITCH_CAMERA, false);
   }
 }

@@ -1,13 +1,16 @@
 package org.thoughtcrime.securesms.jobs;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.JobManager;
+import org.thoughtcrime.securesms.jobmanager.JsonJobData;
 import org.thoughtcrime.securesms.jobmanager.impl.DecryptionsDrainedConstraint;
-import org.thoughtcrime.securesms.recipients.RecipientId;
+import org.thoughtcrime.securesms.jobs.protos.GroupCallPeekJobData;
+
+import java.io.IOException;
 
 /**
  * Allows the enqueueing of one peek operation per group while the web socket is not drained.
@@ -18,32 +21,30 @@ public final class GroupCallPeekJob extends BaseJob {
 
   private static final String QUEUE = "__GroupCallPeekJob__";
 
-  private static final String KEY_GROUP_RECIPIENT_ID = "group_recipient_id";
+  @NonNull private final GroupCallPeekJobData groupCallPeekJobData;
 
-  @NonNull private final RecipientId groupRecipientId;
-
-  public static void enqueue(@NonNull RecipientId groupRecipientId) {
-    JobManager         jobManager = ApplicationDependencies.getJobManager();
-    String             queue      = QUEUE + groupRecipientId.serialize();
+  public static void enqueue(@NonNull GroupCallPeekJobData groupCallPeekJobData) {
+    JobManager         jobManager = AppDependencies.getJobManager();
+    String             queue      = QUEUE + groupCallPeekJobData.groupRecipientId;
     Parameters.Builder parameters = new Parameters.Builder()
                                                   .setQueue(queue)
                                                   .addConstraint(DecryptionsDrainedConstraint.KEY);
 
     jobManager.cancelAllInQueue(queue);
 
-    jobManager.add(new GroupCallPeekJob(parameters.build(), groupRecipientId));
+    jobManager.add(new GroupCallPeekJob(parameters.build(), groupCallPeekJobData));
   }
 
   private GroupCallPeekJob(@NonNull Parameters parameters,
-                           @NonNull RecipientId groupRecipientId)
+                           @NonNull GroupCallPeekJobData groupCallPeekJobData)
   {
     super(parameters);
-    this.groupRecipientId = groupRecipientId;
+    this.groupCallPeekJobData = groupCallPeekJobData;
   }
 
   @Override
   protected void onRun() {
-    ApplicationDependencies.getJobManager().add(new GroupCallPeekWorkerJob(groupRecipientId));
+    AppDependencies.getJobManager().add(new GroupCallPeekWorkerJob(groupCallPeekJobData));
   }
 
   @Override
@@ -52,10 +53,8 @@ public final class GroupCallPeekJob extends BaseJob {
   }
 
   @Override
-  public @NonNull Data serialize() {
-    return new Data.Builder()
-                   .putString(KEY_GROUP_RECIPIENT_ID, groupRecipientId.serialize())
-                   .build();
+  public @NonNull byte[] serialize() {
+    return groupCallPeekJobData.encode();
   }
 
   @Override
@@ -70,8 +69,13 @@ public final class GroupCallPeekJob extends BaseJob {
   public static final class Factory implements Job.Factory<GroupCallPeekJob> {
 
     @Override
-    public @NonNull GroupCallPeekJob create(@NonNull Parameters parameters, @NonNull Data data) {
-      return new GroupCallPeekJob(parameters, RecipientId.from(data.getString(KEY_GROUP_RECIPIENT_ID)));
+    public @NonNull GroupCallPeekJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
+      try {
+        GroupCallPeekJobData jobData = GroupCallPeekJobData.ADAPTER.decode(serializedData);
+        return new GroupCallPeekJob(parameters, jobData);
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
     }
   }
 }

@@ -1,16 +1,18 @@
 package org.thoughtcrime.securesms.migrations;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.JobManager;
 import org.thoughtcrime.securesms.jobs.MultiDeviceKeysUpdateJob;
 import org.thoughtcrime.securesms.jobs.MultiDeviceStorageSyncRequestJob;
 import org.thoughtcrime.securesms.jobs.RefreshAttributesJob;
+import org.thoughtcrime.securesms.jobs.RefreshOwnProfileJob;
 import org.thoughtcrime.securesms.jobs.StorageForcePushJob;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.util.TextSecurePreferences;
 
 /**
@@ -48,11 +50,15 @@ public class StorageCapabilityMigrationJob extends MigrationJob {
 
   @Override
   public void performMigration() {
-    JobManager jobManager = ApplicationDependencies.getJobManager();
+    if (SignalStore.account().isLinkedDevice()) {
+      return;
+    }
 
-    jobManager.add(new RefreshAttributesJob());
+    JobManager jobManager = AppDependencies.getJobManager();
 
-    if (TextSecurePreferences.isMultiDevice(context)) {
+    jobManager.startChain(new RefreshAttributesJob()).then(new RefreshOwnProfileJob()).enqueue();
+
+    if (SignalStore.account().isMultiDevice()) {
       Log.i(TAG, "Multi-device.");
       jobManager.startChain(new StorageForcePushJob())
                 .then(new MultiDeviceKeysUpdateJob())
@@ -71,7 +77,7 @@ public class StorageCapabilityMigrationJob extends MigrationJob {
 
   public static class Factory implements Job.Factory<StorageCapabilityMigrationJob> {
     @Override
-    public @NonNull StorageCapabilityMigrationJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull StorageCapabilityMigrationJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new StorageCapabilityMigrationJob(parameters);
     }
   }

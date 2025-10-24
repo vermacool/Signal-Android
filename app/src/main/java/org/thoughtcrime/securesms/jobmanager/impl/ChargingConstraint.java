@@ -19,7 +19,7 @@ public class ChargingConstraint implements Constraint {
 
   @Override
   public boolean isMet() {
-    return ChargingConstraintObserver.isCharging();
+    return ChargingAndBatteryIsNotLowConstraintObserver.isCharging();
   }
 
   @Override
@@ -31,6 +31,11 @@ public class ChargingConstraint implements Constraint {
   @Override
   public void applyToJobInfo(@NonNull JobInfo.Builder jobInfoBuilder) {
     jobInfoBuilder.setRequiresCharging(true);
+  }
+
+  @Override
+  public String getJobSchedulerKeyPart() {
+    return "CHARGING";
   }
 
   public static final class Factory implements Constraint.Factory<ChargingConstraint> {

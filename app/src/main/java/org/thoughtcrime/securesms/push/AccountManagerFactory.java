@@ -3,48 +3,50 @@ package org.thoughtcrime.securesms.push;
 import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
 
 import com.google.android.gms.security.ProviderInstaller;
 
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.BuildConfig;
-import org.thoughtcrime.securesms.util.FeatureFlags;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.util.RemoteConfig;
 import org.whispersystems.signalservice.api.SignalServiceAccountManager;
-
-import java.util.UUID;
+import org.whispersystems.signalservice.api.push.ServiceId.ACI;
+import org.whispersystems.signalservice.api.push.ServiceId.PNI;
 
 public class AccountManagerFactory {
 
-  private static final String TAG = AccountManagerFactory.class.getSimpleName();
-
-  public static @NonNull SignalServiceAccountManager createAuthenticated(@NonNull Context context,
-                                                                         @NonNull UUID uuid,
-                                                                         @NonNull String number,
-                                                                         @NonNull String password)
-  {
-    if (new SignalServiceNetworkAccess(context).isCensored(number)) {
-      SignalExecutors.BOUNDED.execute(() -> {
-        try {
-          ProviderInstaller.installIfNeeded(context);
-        } catch (Throwable t) {
-          Log.w(TAG, t);
+  private static AccountManagerFactory instance;
+  public static AccountManagerFactory getInstance() {
+    if (instance == null) {
+      synchronized (AccountManagerFactory.class) {
+        if (instance == null) {
+          instance = new AccountManagerFactory();
         }
-      });
+      }
     }
-
-    return new SignalServiceAccountManager(new SignalServiceNetworkAccess(context).getConfiguration(number),
-                                           uuid, number, password, BuildConfig.SIGNAL_AGENT, FeatureFlags.okHttpAutomaticRetry());
+    return instance;
   }
 
+  @VisibleForTesting
+  public static void setInstance(@NonNull AccountManagerFactory accountManagerFactory) {
+    synchronized (AccountManagerFactory.class) {
+      instance = accountManagerFactory;
+    }
+  }
+  private static final String TAG = Log.tag(AccountManagerFactory.class);
+
   /**
-   * Should only be used during registration when you haven't yet been assigned a UUID.
+   * Should only be used during registration when you haven't yet been assigned an ACI.
    */
-  public static @NonNull SignalServiceAccountManager createUnauthenticated(@NonNull Context context,
-                                                                           @NonNull String number,
-                                                                           @NonNull String password)
+  public @NonNull SignalServiceAccountManager createUnauthenticated(@NonNull Context context,
+                                                                    @NonNull String e164,
+                                                                    int deviceId,
+                                                                    @NonNull String password)
   {
-    if (new SignalServiceNetworkAccess(context).isCensored(number)) {
+    if (new SignalServiceNetworkAccess(context).isCensored(e164)) {
       SignalExecutors.BOUNDED.execute(() -> {
         try {
           ProviderInstaller.installIfNeeded(context);
@@ -54,8 +56,17 @@ public class AccountManagerFactory {
       });
     }
 
-    return new SignalServiceAccountManager(new SignalServiceNetworkAccess(context).getConfiguration(number),
-                                           null, number, password, BuildConfig.SIGNAL_AGENT, FeatureFlags.okHttpAutomaticRetry());
+    return SignalServiceAccountManager.createWithStaticCredentials(
+        AppDependencies.getSignalServiceNetworkAccess().getConfiguration(e164),
+        null,
+        null,
+        e164,
+        deviceId,
+        password,
+        BuildConfig.SIGNAL_AGENT,
+        RemoteConfig.okHttpAutomaticRetry(),
+        RemoteConfig.groupLimits().getHardLimit()
+    );
   }
 
 }

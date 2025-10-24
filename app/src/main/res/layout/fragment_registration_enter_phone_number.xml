@@ -6,128 +6,182 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true"
-    tools:context=".registration.fragments.EnterPhoneNumberFragment">
+    tools:context="org.thoughtcrime.securesms.registration.ui.phonenumber.EnterPhoneNumberFragment">
 
     <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="0dp">
 
-        <FrameLayout
-            android:id="@+id/country_spinner_frame"
+        <androidx.appcompat.widget.Toolbar
+            android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="32dp"
-            android:layout_marginTop="24dp"
-            android:layout_marginEnd="32dp"
-            android:background="@drawable/labeled_edit_text_background_inactive"
-
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintHorizontal_bias="0.5"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/verify_subheader">
-
-            <Spinner
-                android:id="@+id/country_spinner"
-                android:layout_width="fill_parent"
-                android:layout_height="wrap_content"
-                android:padding="16dp"
-                android:textAlignment="viewStart" />
-
-        </FrameLayout>
+            app:layout_constraintTop_toTopOf="parent" />
 
         <LinearLayout
             android:id="@+id/linearLayout"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="32dp"
-            android:layout_marginTop="16dp"
-            android:layout_marginEnd="32dp"
+            android:layout_marginHorizontal="24dp"
+            android:layout_marginTop="20dp"
             android:layoutDirection="ltr"
             android:orientation="horizontal"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/country_spinner_frame">
+            app:layout_constraintTop_toBottomOf="@id/country_picker">
 
-            <org.thoughtcrime.securesms.components.LabeledEditText
+            <com.google.android.material.textfield.TextInputLayout
                 android:id="@+id/country_code"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="12dp"
-                android:layout_weight="1"
-                app:labeledEditText_background="@color/white"
-                app:labeledEditText_textLayout="@layout/country_code_text" />
+                style="@style/Widget.Signal.TextInputLayout"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:theme="@style/Signal.ThemeOverlay.TextInputLayout"
+                app:errorEnabled="false">
 
-            <org.thoughtcrime.securesms.components.LabeledEditText
+                <com.google.android.material.textfield.TextInputEditText
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:imeOptions="actionDone"
+                    android:inputType="number"
+                    android:digits="1234567890"
+                    android:maxLength="3"
+                    android:padding="0dp"
+                    android:minHeight="56dp"
+                    android:minWidth="76dp"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textAppearance="@style/Signal.Text.BodyLarge"
+                    android:drawableStart="@drawable/symbol_plus_9"
+                    android:drawablePadding="4dp"
+                    app:drawableTint="@color/signal_colorOnSurfaceVariant_60"
+                    android:gravity="start|center_vertical"
+                    android:textColor="@color/signal_colorOnSurfaceVariant" />
+
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
                 android:id="@+id/number"
+                style="@style/Widget.Signal.TextInputLayout"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="3"
-                app:labeledEditText_background="@color/white"
-                app:labeledEditText_label="@string/RegistrationActivity_phone_number_description"
-                app:labeledEditText_textLayout="@layout/phone_text" />
+                android:layout_weight="1"
+                android:hint="@string/RegistrationActivity_phone_number_description"
+                android:layout_marginStart="20dp"
+                android:theme="@style/Signal.ThemeOverlay.TextInputLayout"
+                app:editTextStyle="@style/Signal.ThemeOverlay.TextInputLayout">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:imeOptions="actionDone"
+                    android:inputType="phone"
+                    android:textColor="?attr/colorOnSurface">
+
+                    <requestFocus />
+                </com.google.android.material.textfield.TextInputEditText>
+
+            </com.google.android.material.textfield.TextInputLayout>
         </LinearLayout>
 
         <TextView
             android:id="@+id/verify_header"
-            style="@style/Signal.Text.Headline.Registration"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:layout_marginStart="32dp"
-            android:layout_marginTop="40dp"
-            android:layout_marginEnd="32dp"
-            android:gravity="center"
-            android:text="@string/RegistrationActivity_enter_your_phone_number_to_get_started"
+            android:layout_marginHorizontal="24dp"
+            android:text="@string/RegistrationActivity_phone_number"
+            android:textAppearance="@style/Signal.Text.HeadlineMedium"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintHorizontal_bias="0.5"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toTopOf="parent" />
+            app:layout_constraintTop_toBottomOf="@id/toolbar" />
 
         <TextView
             android:id="@+id/verify_subheader"
-            style="@style/Signal.Text.Body.Registration"
+            style="@style/Signal.Text.BodyLarge"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="32dp"
+            android:layout_marginHorizontal="24dp"
             android:layout_marginTop="16dp"
-            android:layout_marginEnd="32dp"
-            android:gravity="center"
             android:text="@string/RegistrationActivity_you_will_receive_a_verification_code"
+            android:textColor="@color/signal_colorOnSurfaceVariant"
             app:layout_constraintTop_toBottomOf="@+id/verify_header"
             tools:layout_editor_absoluteX="0dp" />
 
-        <Button
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:id="@+id/country_picker"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="36dp"
+            android:layout_marginHorizontal="24dp"
+            android:background="@drawable/country_picker_background"
+            android:minHeight="56dp"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/verify_subheader">
+
+            <TextView
+                android:id="@+id/country_emoji"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent"
+                android:layout_marginStart="16dp"
+                android:textSize="24sp"
+                android:textAlignment="center"
+                tools:text="🇺🇸" />
+
+            <TextView
+                android:id="@+id/country"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                app:layout_constraintStart_toEndOf="@id/country_emoji"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent"
+                style="@style/Signal.Text.BodyLarge"
+                android:textColor="@color/signal_colorOnSurfaceVariant"
+                android:text="@string/RegistrationActivity_select_a_country" />
+
+            <ImageView
+                android:id="@+id/dropdown"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent"
+                android:layout_marginEnd="12dp"
+                app:tint="@color/signal_colorOnSurfaceVariant"
+                android:src="@drawable/symbol_dropdown_triangle_24" />
+
+        </androidx.constraintlayout.widget.ConstraintLayout>
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/cancel_button"
-            style="@style/Button.Borderless.Registration"
+            style="@style/Signal.Widget.Button.Large.Secondary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
+            android:layout_marginStart="32dp"
             android:layout_marginBottom="16dp"
             android:text="@android:string/cancel"
-            android:textColor="@color/core_grey_60"
+            android:visibility="gone"
             app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintHorizontal_bias="0.5"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/registerButton"
-            app:layout_constraintVertical_bias="0" />
+            tools:visibility="visible" />
 
-        <com.dd.CircularProgressButton
+        <org.thoughtcrime.securesms.util.views.CircularProgressMaterialButton
             android:id="@+id/registerButton"
-            style="@style/Button.Registration"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="32dp"
             android:layout_marginTop="16dp"
             android:layout_marginEnd="32dp"
             android:layout_marginBottom="16dp"
-            app:cpb_textIdle="@string/RegistrationActivity_next"
+            app:circularProgressMaterialButton__label="@string/RegistrationActivity_next"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintHorizontal_bias="0.5"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/linearLayout"
-            app:layout_constraintVertical_bias="0" />
+            app:materialThemeOverlay="@style/ThemeOverlay.Signal.CircularProgressIndicator.Tonal" />
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 

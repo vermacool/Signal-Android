@@ -10,7 +10,6 @@ import org.signal.core.util.logging.Log;
 import org.signal.ringrtc.CallException;
 import org.signal.ringrtc.GroupCall;
 import org.thoughtcrime.securesms.components.webrtc.BroadcastVideoSink;
-import org.thoughtcrime.securesms.components.webrtc.GroupCallSafetyNumberChangeNotificationUtil;
 import org.thoughtcrime.securesms.events.CallParticipant;
 import org.thoughtcrime.securesms.events.CallParticipantId;
 import org.thoughtcrime.securesms.events.WebRtcViewModel;
@@ -21,15 +20,13 @@ import org.thoughtcrime.securesms.ringrtc.RemotePeer;
 import org.thoughtcrime.securesms.service.webrtc.state.VideoState;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceState;
 import org.thoughtcrime.securesms.service.webrtc.state.WebRtcServiceStateBuilder;
-import org.thoughtcrime.securesms.webrtc.locks.LockManager;
+import org.webrtc.PeerConnection;
 import org.webrtc.VideoTrack;
-import org.whispersystems.libsignal.IdentityKey;
-import org.whispersystems.libsignal.util.guava.Optional;
 import org.whispersystems.signalservice.api.messages.calls.OfferMessage;
-import org.whispersystems.signalservice.api.messages.calls.OpaqueMessage;
-import org.whispersystems.signalservice.api.messages.calls.SignalServiceCallMessage;
+import org.whispersystems.signalservice.api.push.ServiceId.ACI;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -41,8 +38,15 @@ import java.util.Set;
  * and call specific setup information that is the same for any group call state.
  */
 public class GroupActionProcessor extends DeviceAwareActionProcessor {
-  public GroupActionProcessor(@NonNull WebRtcInteractor webRtcInteractor, @NonNull String tag) {
+
+  protected MultiPeerActionProcessorFactory actionProcessorFactory;
+
+  public GroupActionProcessor(@NonNull MultiPeerActionProcessorFactory actionProcessorFactory,
+                              @NonNull WebRtcInteractor webRtcInteractor,
+                              @NonNull String tag)
+  {
     super(webRtcInteractor, tag);
+    this.actionProcessorFactory = actionProcessorFactory;
   }
 
   protected @NonNull WebRtcServiceState handleReceivedOffer(@NonNull WebRtcServiceState currentState,
@@ -54,7 +58,7 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
 
     Log.i(tag, "In a group call, send busy back to 1:1 call offer.");
     currentState.getActionProcessor().handleSendBusy(currentState, callMetadata, true);
-    webRtcInteractor.insertMissedCall(callMetadata.getRemotePeer(), true, receivedOfferMetadata.getServerReceivedTimestamp(), offerMetadata.getOfferType() == OfferMessage.Type.VIDEO_CALL);
+    webRtcInteractor.insertMissedCall(callMetadata.getRemotePeer(), receivedOfferMetadata.getServerReceivedTimestamp(), offerMetadata.getOfferType() == OfferMessage.Type.VIDEO_CALL);
 
     return currentState;
   }
@@ -87,30 +91,38 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
     seen.add(Recipient.self());
 
     for (GroupCall.RemoteDeviceState device : remoteDeviceStates) {
-      Recipient                   recipient         = Recipient.externalPush(context, device.getUserId(), null, false);
-      CallParticipantId           callParticipantId = new CallParticipantId(device.getDemuxId(), recipient.getId());
-      CallParticipant             callParticipant   = participants.get(callParticipantId);
+      Recipient         recipient         = Recipient.externalPush(ACI.from(device.getUserId()));
+      CallParticipantId callParticipantId = new CallParticipantId(device.getDemuxId(), recipient.getId());
+      CallParticipant   callParticipant   = participants.get(callParticipantId);
 
       BroadcastVideoSink videoSink;
       VideoTrack         videoTrack = device.getVideoTrack();
       if (videoTrack != null) {
-        videoSink = (callParticipant != null && callParticipant.getVideoSink().getEglBase() != null) ? callParticipant.getVideoSink()
-                                                                                                     : new BroadcastVideoSink(currentState.getVideoState().requireEglBase());
+        videoSink = (callParticipant != null && callParticipant.getVideoSink().getLockableEglBase().getEglBase() != null) ? callParticipant.getVideoSink()
+                                                                                                                          : new BroadcastVideoSink(currentState.getVideoState().getLockableEglBase(),
+                                                                                                                                                   true,
+                                                                                                                                                   true,
+                                                                                                                                                   currentState.getLocalDeviceState().getOrientation().getDegrees());
         videoTrack.addSink(videoSink);
       } else {
-        videoSink = new BroadcastVideoSink(null);
+        videoSink = new BroadcastVideoSink();
       }
+
+      long handRaisedTimestamp = callParticipant != null ? callParticipant.getHandRaisedTimestamp() : CallParticipant.HAND_LOWERED;
 
       builder.putParticipant(callParticipantId,
                              CallParticipant.createRemote(callParticipantId,
                                                           recipient,
                                                           null,
                                                           videoSink,
+                                                          device.getForwardingVideo() == null || device.getForwardingVideo(),
                                                           Boolean.FALSE.equals(device.getAudioMuted()),
                                                           Boolean.FALSE.equals(device.getVideoMuted()),
+                                                          handRaisedTimestamp,
                                                           device.getSpeakerTime(),
                                                           device.getMediaKeysReceived(),
                                                           device.getAddedTime(),
+                                                          Boolean.TRUE.equals(device.getPresenting()),
                                                           seen.contains(recipient) ? CallParticipant.DeviceOrdinal.SECONDARY
                                                                                    : CallParticipant.DeviceOrdinal.PRIMARY));
 
@@ -123,8 +135,30 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
   }
 
   @Override
-  protected @NonNull WebRtcServiceState handleGroupRequestMembershipProof(@NonNull WebRtcServiceState currentState, int groupCallHash, @NonNull byte[] groupMembershipToken) {
+  protected @NonNull WebRtcServiceState handleGroupRequestMembershipProof(@NonNull WebRtcServiceState currentState, int groupCallHashCode) {
     Log.i(tag, "handleGroupRequestMembershipProof():");
+    Recipient recipient = currentState.getCallInfoState().getCallRecipient();
+    if (!recipient.isPushV2Group()) {
+      Log.i(tag, "Request membership proof for non-group");
+      return currentState;
+    }
+
+    GroupCall currentGroupCall = currentState.getCallInfoState().getGroupCall();
+
+    if (currentGroupCall == null || currentGroupCall.hashCode() != groupCallHashCode) {
+      Log.i(tag, "Skipping group membership proof request, requested group call does not match current group call");
+      return currentState;
+    }
+
+    //noinspection OptionalGetWithoutIsPresent
+    webRtcInteractor.requestGroupMembershipProof(recipient.getGroupId().get().requireV2(), groupCallHashCode);
+
+    return currentState;
+  }
+
+  @Override
+  protected @NonNull WebRtcServiceState handleGroupMembershipProofResponse(@NonNull WebRtcServiceState currentState, int groupCallHash, @NonNull byte[] groupMembershipToken) {
+    Log.i(tag, "handleGroupMembershipProofResponse():");
 
     GroupCall groupCall = currentState.getCallInfoState().getGroupCall();
 
@@ -171,11 +205,11 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
       BroadcastVideoSink.RequestedSize maxSize   = videoSink.getMaxRequestingSize();
 
       resolutionRequests.add(new GroupCall.VideoRequest(entry.getKey().getDemuxId(), maxSize.getWidth(), maxSize.getHeight(), null));
-      videoSink.newSizeRequested();
+      videoSink.setCurrentlyRequestedMaxSize(maxSize);
     }
 
     try {
-      currentState.getCallInfoState().requireGroupCall().requestVideo(resolutionRequests);
+      currentState.getCallInfoState().requireGroupCall().requestVideo(resolutionRequests, 0);
     } catch (CallException e) {
       return groupCallFailure(currentState, "Unable to set rendered resolutions", e);
     }
@@ -183,71 +217,38 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
     return currentState;
   }
 
-  protected @NonNull WebRtcServiceState handleHttpSuccess(@NonNull WebRtcServiceState currentState, @NonNull WebRtcData.HttpData httpData) {
-    try {
-      webRtcInteractor.getCallManager().receivedHttpResponse(httpData.getRequestId(), httpData.getStatus(), httpData.getBody() != null ? httpData.getBody() : new byte[0]);
-    } catch (CallException e) {
-      return groupCallFailure(currentState, "Unable to process received http response", e);
-    }
-    return currentState;
-  }
-
-  protected @NonNull WebRtcServiceState handleHttpFailure(@NonNull WebRtcServiceState currentState, @NonNull WebRtcData.HttpData httpData) {
-    try {
-      webRtcInteractor.getCallManager().httpRequestFailed(httpData.getRequestId());
-    } catch (CallException e) {
-      return groupCallFailure(currentState, "Unable to process received http response", e);
-    }
-    return currentState;
-  }
-
   @Override
-  protected @NonNull WebRtcServiceState handleSendOpaqueMessage(@NonNull WebRtcServiceState currentState, @NonNull WebRtcData.OpaqueMessageMetadata opaqueMessageMetadata) {
-    Log.i(tag, "handleSendOpaqueMessage():");
+  protected @NonNull WebRtcServiceState handleSetRingGroup(@NonNull WebRtcServiceState currentState, boolean ringGroup) {
+    Log.i(tag, "handleSetRingGroup(): ring: " + ringGroup);
 
-    OpaqueMessage            opaqueMessage = new OpaqueMessage(opaqueMessageMetadata.getOpaque());
-    SignalServiceCallMessage callMessage   = SignalServiceCallMessage.forOpaque(opaqueMessage, true, null);
-
-    webRtcInteractor.sendOpaqueCallMessage(opaqueMessageMetadata.getUuid(), callMessage);
-
-    return currentState;
-  }
-
-  @Override
-  protected @NonNull WebRtcServiceState handleReceivedOpaqueMessage(@NonNull WebRtcServiceState currentState, @NonNull WebRtcData.OpaqueMessageMetadata opaqueMessageMetadata) {
-    Log.i(tag, "handleReceivedOpaqueMessage():");
-
-    try {
-      webRtcInteractor.getCallManager().receivedCallMessage(opaqueMessageMetadata.getUuid(),
-                                                            opaqueMessageMetadata.getRemoteDeviceId(),
-                                                            1,
-                                                            opaqueMessageMetadata.getOpaque(),
-                                                            opaqueMessageMetadata.getMessageAgeSeconds());
-    } catch (CallException e) {
-      return groupCallFailure(currentState, "Unable to receive opaque message", e);
+    if (currentState.getCallSetupState(RemotePeer.GROUP_CALL_ID).shouldRingGroup() == ringGroup) {
+      return currentState;
     }
 
-    return currentState;
+    return currentState.builder()
+                       .changeCallSetupState(RemotePeer.GROUP_CALL_ID)
+                       .setRingGroup(ringGroup)
+                       .build();
   }
 
   @Override
   protected @NonNull WebRtcServiceState handleGroupMessageSentError(@NonNull WebRtcServiceState currentState,
-                                                                    @NonNull RemotePeer remotePeer,
-                                                                    @NonNull WebRtcViewModel.State errorCallState,
-                                                                    @NonNull Optional<IdentityKey> identityKey)
+                                                                    @NonNull Collection<RecipientId> recipientIds,
+                                                                    @NonNull WebRtcViewModel.State errorCallState)
   {
     Log.w(tag, "handleGroupMessageSentError(): error: " + errorCallState);
 
     if (errorCallState == WebRtcViewModel.State.UNTRUSTED_IDENTITY) {
       return currentState.builder()
                          .changeCallInfoState()
-                         .addIdentityChangedRecipient(remotePeer.getId())
+                         .addIdentityChangedRecipients(recipientIds)
                          .build();
     }
 
     return currentState;
   }
 
+  @Override
   protected @NonNull WebRtcServiceState handleGroupApproveSafetyNumberChange(@NonNull WebRtcServiceState currentState,
                                                                              @NonNull List<RecipientId> recipientIds)
   {
@@ -269,6 +270,17 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
     }
 
     return currentState;
+  }
+
+  @Override protected @NonNull WebRtcServiceState handleGroupLocalDeviceStateChanged(@NonNull WebRtcServiceState currentState) {
+    GroupCall                  groupCall = currentState.getCallInfoState().requireGroupCall();
+    PeerConnection.AdapterType type      = groupCall.getLocalDeviceState().getNetworkRoute().getLocalAdapterType();
+
+    return currentState.builder()
+                       .changeLocalDeviceState()
+                       .setNetworkConnectionType(type)
+                       .commit()
+                       .build();
   }
 
   @Override
@@ -293,9 +305,9 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
       VideoState videoState       = currentState.getVideoState();
 
       currentState = terminateGroupCall(currentState, false).builder()
-                                                            .actionProcessor(new GroupNetworkUnavailableActionProcessor(webRtcInteractor))
+                                                            .actionProcessor(actionProcessorFactory.createNetworkUnavailableActionProcessor(webRtcInteractor))
                                                             .changeVideoState()
-                                                            .eglBase(videoState.getEglBase())
+                                                            .eglBase(videoState.getLockableEglBase())
                                                             .camera(videoState.getCamera())
                                                             .localSink(videoState.getLocalSink())
                                                             .commit()
@@ -313,62 +325,25 @@ public class GroupActionProcessor extends DeviceAwareActionProcessor {
                                .changeCallInfoState()
                                .callState(WebRtcViewModel.State.CALL_DISCONNECTED)
                                .groupCallState(WebRtcViewModel.GroupCallState.DISCONNECTED)
+                               .setGroupCallEndReason(groupCallEndReason)
                                .build();
 
-    webRtcInteractor.sendMessage(currentState);
+    webRtcInteractor.postStateUpdate(currentState);
 
     return terminateGroupCall(currentState);
   }
 
-  public @NonNull WebRtcServiceState groupCallFailure(@NonNull WebRtcServiceState currentState, @NonNull String message, @NonNull Throwable error) {
-    Log.w(tag, "groupCallFailure(): " + message, error);
-
+  @Override
+  protected @NonNull WebRtcServiceState handleResendMediaKeys(@NonNull WebRtcServiceState currentState) {
     GroupCall groupCall = currentState.getCallInfoState().getGroupCall();
-    Recipient recipient = currentState.getCallInfoState().getCallRecipient();
-
-    if (recipient != null && currentState.getCallInfoState().getGroupCallState().isConnected()) {
-      webRtcInteractor.sendGroupCallMessage(recipient, WebRtcUtil.getGroupCallEraId(groupCall));
-    }
-
-    currentState = currentState.builder()
-                               .changeCallInfoState()
-                               .callState(WebRtcViewModel.State.CALL_DISCONNECTED)
-                               .groupCallState(WebRtcViewModel.GroupCallState.DISCONNECTED)
-                               .build();
-
-    webRtcInteractor.sendMessage(currentState);
-
-    try {
-      if (groupCall != null) {
-        groupCall.disconnect();
+    if (groupCall != null) {
+      try {
+        currentState.getCallInfoState().getGroupCall().resendMediaKeys();
+      } catch (CallException e) {
+        return groupCallFailure(currentState, "Unable to resend media keys", e);
       }
-      webRtcInteractor.getCallManager().reset();
-    } catch (CallException e) {
-      Log.w(tag, "Unable to reset call manager: ", e);
     }
 
-    return terminateGroupCall(currentState);
-  }
-
-  public synchronized @NonNull WebRtcServiceState terminateGroupCall(@NonNull WebRtcServiceState currentState) {
-    return terminateGroupCall(currentState, true);
-  }
-
-  public synchronized @NonNull WebRtcServiceState terminateGroupCall(@NonNull WebRtcServiceState currentState, boolean terminateVideo) {
-    webRtcInteractor.updatePhoneState(LockManager.PhoneState.PROCESSING);
-    webRtcInteractor.stopForegroundService();
-    boolean playDisconnectSound = currentState.getCallInfoState().getCallState() == WebRtcViewModel.State.CALL_DISCONNECTED;
-    webRtcInteractor.stopAudio(playDisconnectSound);
-    webRtcInteractor.setWantsBluetoothConnection(false);
-
-    webRtcInteractor.updatePhoneState(LockManager.PhoneState.IDLE);
-
-    if (terminateVideo) {
-      WebRtcVideoUtil.deinitializeVideo(currentState);
-    }
-
-    GroupCallSafetyNumberChangeNotificationUtil.cancelNotification(context, currentState.getCallInfoState().getCallRecipient());
-
-    return new WebRtcServiceState(new IdleActionProcessor(webRtcInteractor));
+    return currentState;
   }
 }

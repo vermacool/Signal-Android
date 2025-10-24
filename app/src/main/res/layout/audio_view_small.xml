@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
+    tools:viewBindingIgnore="true"
     tools:context="org.thoughtcrime.securesms.components.AudioView">
 
     <LinearLayout
@@ -9,7 +10,7 @@
         android:orientation="vertical"
         tools:background="#ff00ff">
 
-        <include layout="@layout/audio_view_circle" />
+        <include layout="@layout/audio_view_circle_small" />
 
         <SeekBar
             android:id="@+id/seek"

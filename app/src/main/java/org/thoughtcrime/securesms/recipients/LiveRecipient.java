@@ -9,23 +9,22 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.Observer;
 
-import com.annimon.stream.Stream;
-
+import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.GroupDatabase;
-import org.thoughtcrime.securesms.database.GroupDatabase.GroupRecord;
-import org.thoughtcrime.securesms.database.RecipientDatabase;
-import org.thoughtcrime.securesms.database.RecipientDatabase.RecipientSettings;
-import org.thoughtcrime.securesms.util.Util;
+import org.thoughtcrime.securesms.database.DistributionListTables;
+import org.thoughtcrime.securesms.database.GroupTable;
+import org.thoughtcrime.securesms.database.RecipientTable;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.model.RecipientRecord;
 import org.thoughtcrime.securesms.util.livedata.LiveDataUtil;
-import org.whispersystems.libsignal.util.guava.Optional;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicReference;
+
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.subjects.BehaviorSubject;
 
 public final class LiveRecipient {
 
@@ -34,29 +33,37 @@ public final class LiveRecipient {
   private final Context                       context;
   private final MutableLiveData<Recipient>    liveData;
   private final LiveData<Recipient>           observableLiveData;
+  private final LiveData<Recipient>           observableLiveDataResolved;
   private final Set<RecipientForeverObserver> observers;
   private final Observer<Recipient>           foreverObserver;
   private final AtomicReference<Recipient>    recipient;
-  private final RecipientDatabase             recipientDatabase;
-  private final GroupDatabase                 groupDatabase;
+  private final RecipientTable                recipientTable;
+  private final GroupTable                    groupDatabase;
+  private final DistributionListTables        distributionListTables;
   private final MutableLiveData<Object>       refreshForceNotify;
+  private final BehaviorSubject<Recipient>    subject;
 
-  LiveRecipient(@NonNull Context context, @NonNull MutableLiveData<Recipient> liveData, @NonNull Recipient defaultRecipient) {
-    this.context           = context.getApplicationContext();
-    this.liveData          = liveData;
-    this.recipient         = new AtomicReference<>(defaultRecipient);
-    this.recipientDatabase = DatabaseFactory.getRecipientDatabase(context);
-    this.groupDatabase     = DatabaseFactory.getGroupDatabase(context);
-    this.observers         = new CopyOnWriteArraySet<>();
-    this.foreverObserver   = recipient -> {
-      for (RecipientForeverObserver o : observers) {
-        o.onRecipientChanged(recipient);
-      }
+  LiveRecipient(@NonNull Context context, @NonNull Recipient defaultRecipient) {
+    this.context                  = context.getApplicationContext();
+    this.liveData                 = new MutableLiveData<>(defaultRecipient);
+    this.subject                  = BehaviorSubject.createDefault(defaultRecipient);
+    this.recipient                = new AtomicReference<>(defaultRecipient);
+    this.recipientTable           = SignalDatabase.recipients();
+    this.groupDatabase            = SignalDatabase.groups();
+    this.distributionListTables   = SignalDatabase.distributionLists();
+    this.observers                = new CopyOnWriteArraySet<>();
+    this.foreverObserver          = recipient -> {
+      ThreadUtil.postToMain(() -> {
+        for (RecipientForeverObserver o : observers) {
+          o.onRecipientChanged(recipient);
+        }
+      });
     };
-    this.refreshForceNotify = new MutableLiveData<>(System.currentTimeMillis());
+    this.refreshForceNotify = new MutableLiveData<>(new Object());
     this.observableLiveData = LiveDataUtil.combineLatest(LiveDataUtil.distinctUntilChanged(liveData, Recipient::hasSameContent),
                                                          refreshForceNotify,
                                                          (recipient, force) -> recipient);
+    this.observableLiveDataResolved = LiveDataUtil.filter(this.observableLiveData, r -> !r.isResolving());
   }
 
   public @NonNull RecipientId getId() {
@@ -71,20 +78,34 @@ public final class LiveRecipient {
   }
 
   /**
+   * @return An rx-flavored {@link Observable}.
+   */
+  public @NonNull Observable<Recipient> observable() {
+    return subject;
+  }
+
+  /**
    * Watch the recipient for changes. The callback will only be invoked if the provided lifecycle is
    * in a valid state. No need to remove the observer. If you do wish to remove the observer (if,
    * for instance, you wish to remove the listener before the end of the owner's lifecycle), you can
    * use {@link #removeObservers(LifecycleOwner)}.
    */
   public void observe(@NonNull LifecycleOwner owner, @NonNull Observer<Recipient> observer) {
-    Util.postToMain(() -> observableLiveData.observe(owner, observer));
+    ThreadUtil.postToMain(() -> observableLiveData.observe(owner, observer));
+  }
+
+  /**
+   * Removes observer of this data.
+   */
+  public void removeObserver(@NonNull Observer<Recipient> observer) {
+    ThreadUtil.runOnMain(() -> observableLiveData.removeObserver(observer));
   }
 
   /**
    * Removes all observers of this data registered for the given LifecycleOwner.
    */
   public void removeObservers(@NonNull LifecycleOwner owner) {
-    Util.runOnMain(() -> observableLiveData.removeObservers(owner));
+    ThreadUtil.runOnMain(() -> observableLiveData.removeObservers(owner));
   }
 
   /**
@@ -93,7 +114,7 @@ public final class LiveRecipient {
    * {@link #observe(LifecycleOwner, Observer<Recipient>)} if possible, as it is lifecycle-safe.
    */
   public void observeForever(@NonNull RecipientForeverObserver observer) {
-    Util.postToMain(() -> {
+    ThreadUtil.postToMain(() -> {
       if (observers.isEmpty()) {
         observableLiveData.observeForever(foreverObserver);
       }
@@ -105,7 +126,7 @@ public final class LiveRecipient {
    * Unsubscribes the provided {@link RecipientForeverObserver} from future changes.
    */
   public void removeForeverObserver(@NonNull RecipientForeverObserver observer) {
-    Util.postToMain(() -> {
+    ThreadUtil.postToMain(() -> {
       observers.remove(observer);
 
       if (observers.isEmpty()) {
@@ -125,29 +146,19 @@ public final class LiveRecipient {
       return current;
     }
 
-    if (Util.isMainThread()) {
+    if (ThreadUtil.isMainThread()) {
       Log.w(TAG, "[Resolve][MAIN] " + getId(), new Throwable());
     }
 
-    Recipient       updated      = fetchAndCacheRecipientFromDisk(getId());
-    List<Recipient> participants = Stream.of(updated.getParticipants())
-                                         .filter(Recipient::isResolving)
-                                         .map(Recipient::getId)
-                                         .map(this::fetchAndCacheRecipientFromDisk)
-                                         .toList();
-
-    for (Recipient participant : participants) {
-      participant.live().set(participant);
-    }
-
+    Recipient updated = fetchAndCacheRecipientFromDisk(getId());
     set(updated);
-
     return updated;
   }
 
   @WorkerThread
-  public void refresh() {
+  public LiveRecipient refresh() {
     refresh(getId());
+    return this;
   }
 
   /**
@@ -161,20 +172,11 @@ public final class LiveRecipient {
 
     if (getId().isUnknown()) return;
 
-    if (Util.isMainThread()) {
+    if (ThreadUtil.isMainThread()) {
       Log.w(TAG, "[Refresh][MAIN] " + id, new Throwable());
     }
 
-    Recipient       recipient    = fetchAndCacheRecipientFromDisk(id);
-    List<Recipient> participants = Stream.of(recipient.getParticipants())
-                                         .map(Recipient::getId)
-                                         .map(this::fetchAndCacheRecipientFromDisk)
-                                         .toList();
-
-    for (Recipient participant : participants) {
-      participant.live().set(participant);
-    }
-
+    Recipient recipient = fetchAndCacheRecipientFromDisk(id);
     set(recipient);
     refreshForceNotify.postValue(new Object());
   }
@@ -183,38 +185,28 @@ public final class LiveRecipient {
     return observableLiveData;
   }
 
-  private @NonNull Recipient fetchAndCacheRecipientFromDisk(@NonNull RecipientId id) {
-    RecipientSettings settings = recipientDatabase.getRecipientSettings(id);
-    RecipientDetails  details  = settings.getGroupId() != null ? getGroupRecipientDetails(settings)
-                                                               : RecipientDetails.forIndividual(context, settings);
-
-    Recipient recipient = new Recipient(id, details, true);
-    RecipientIdCache.INSTANCE.put(recipient);
-    return recipient;
+  public @NonNull LiveData<Recipient> getLiveDataResolved() {
+    return observableLiveDataResolved;
   }
 
-  @WorkerThread
-  private @NonNull RecipientDetails getGroupRecipientDetails(@NonNull RecipientSettings settings) {
-    Optional<GroupRecord> groupRecord = groupDatabase.getGroup(settings.getId());
-
-    if (groupRecord.isPresent()) {
-      String          title    = groupRecord.get().getTitle();
-      List<Recipient> members  = Stream.of(groupRecord.get().getMembers()).filterNot(RecipientId::isUnknown).map(this::fetchAndCacheRecipientFromDisk).toList();
-      Optional<Long>  avatarId = Optional.absent();
-
-      if (groupRecord.get().hasAvatar()) {
-        avatarId = Optional.of(groupRecord.get().getAvatarId());
-      }
-
-      return new RecipientDetails(title, avatarId, false, false, settings, members);
+  private @NonNull Recipient fetchAndCacheRecipientFromDisk(@NonNull RecipientId id) {
+    RecipientRecord record;
+    try {
+      record = recipientTable.getRecord(id);
+    } catch (RecipientTable.MissingRecipientException e) {
+      Log.w(TAG, "Failed to find " + id + "! Returning UNKNOWN.");
+      return Recipient.UNKNOWN;
     }
 
-    return new RecipientDetails(null, Optional.absent(), false, false, settings, null);
+    Recipient recipient = RecipientCreator.forRecord(context, record);
+    RecipientIdCache.INSTANCE.put(recipient);
+    return recipient;
   }
 
   synchronized void set(@NonNull Recipient recipient) {
     this.recipient.set(recipient);
     this.liveData.postValue(recipient);
+    this.subject.onNext(recipient);
   }
 
   @Override

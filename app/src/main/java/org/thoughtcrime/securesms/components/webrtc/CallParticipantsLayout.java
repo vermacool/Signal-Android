@@ -7,10 +7,10 @@ import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.cardview.widget.CardView;
 
 import com.google.android.flexbox.AlignItems;
 import com.google.android.flexbox.FlexboxLayout;
+import com.google.android.material.card.MaterialCardView;
 
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.events.CallParticipant;
@@ -28,10 +28,15 @@ public class CallParticipantsLayout extends FlexboxLayout {
 
   private static final int MULTIPLE_PARTICIPANT_SPACING = ViewUtil.dpToPx(3);
   private static final int CORNER_RADIUS                = ViewUtil.dpToPx(10);
+  private static final int RAISE_HAND_MINIMUM_COUNT     = 2;
 
-  private List<CallParticipant> callParticipants = Collections.emptyList();
+  private List<CallParticipant> callParticipants   = Collections.emptyList();
   private CallParticipant       focusedParticipant = null;
   private boolean               shouldRenderInPip;
+  private boolean               isPortrait;
+  private boolean               hideAvatar;
+  private int                   navBarBottomInset;
+  private LayoutStrategy        layoutStrategy;
 
   public CallParticipantsLayout(@NonNull Context context) {
     super(context);
@@ -45,10 +50,23 @@ public class CallParticipantsLayout extends FlexboxLayout {
     super(context, attrs, defStyleAttr);
   }
 
-  void update(@NonNull List<CallParticipant> callParticipants, @NonNull CallParticipant focusedParticipant, boolean shouldRenderInPip) {
+  public void update(@NonNull List<CallParticipant> callParticipants,
+                     @NonNull CallParticipant focusedParticipant,
+                     boolean shouldRenderInPip,
+                     boolean isPortrait,
+                     boolean hideAvatar,
+                     int navBarBottomInset,
+                     @NonNull LayoutStrategy layoutStrategy)
+  {
     this.callParticipants   = callParticipants;
     this.focusedParticipant = focusedParticipant;
     this.shouldRenderInPip  = shouldRenderInPip;
+    this.isPortrait         = isPortrait;
+    this.hideAvatar         = hideAvatar;
+    this.navBarBottomInset  = navBarBottomInset;
+    this.layoutStrategy     = layoutStrategy;
+
+    setFlexDirection(layoutStrategy.getFlexDirection());
     updateLayout();
   }
 
@@ -99,18 +117,27 @@ public class CallParticipantsLayout extends FlexboxLayout {
 
   private void update(int index, int count, @NonNull CallParticipant participant) {
     View                view                = getChildAt(index);
-    CardView            cardView            = view.findViewById(R.id.group_call_participant_card_wrapper);
+    MaterialCardView    cardView            = view.findViewById(R.id.group_call_participant_card_wrapper);
     CallParticipantView callParticipantView = view.findViewById(R.id.group_call_participant);
 
     callParticipantView.setCallParticipant(participant);
     callParticipantView.setRenderInPip(shouldRenderInPip);
+    layoutStrategy.setChildScaling(participant, callParticipantView, isPortrait, count);
 
     if (count > 1) {
       view.setPadding(MULTIPLE_PARTICIPANT_SPACING, MULTIPLE_PARTICIPANT_SPACING, MULTIPLE_PARTICIPANT_SPACING, MULTIPLE_PARTICIPANT_SPACING);
       cardView.setRadius(CORNER_RADIUS);
+      callParticipantView.setBottomInset(0);
     } else {
       view.setPadding(0, 0, 0, 0);
       cardView.setRadius(0);
+      callParticipantView.setBottomInset(navBarBottomInset);
+    }
+
+    if (hideAvatar) {
+      callParticipantView.hideAvatar();
+    } else {
+      callParticipantView.showAvatar();
     }
 
     if (count > 2) {
@@ -119,7 +146,9 @@ public class CallParticipantsLayout extends FlexboxLayout {
       callParticipantView.useLargeAvatar();
     }
 
-    setChildLayoutParams(view, index, getChildCount());
+    callParticipantView.setRaiseHandAllowed(count >= RAISE_HAND_MINIMUM_COUNT);
+
+    layoutStrategy.setChildLayoutParams(view, index, getChildCount());
   }
 
   private void addCallParticipantView() {
@@ -131,17 +160,14 @@ public class CallParticipantsLayout extends FlexboxLayout {
     addView(view);
   }
 
-  private void setChildLayoutParams(@NonNull View child, int childPosition, int childCount) {
-    FlexboxLayout.LayoutParams params = (FlexboxLayout.LayoutParams) child.getLayoutParams();
-    if (childCount < 3) {
-      params.setFlexBasisPercent(1f);
-    } else {
-      if ((childCount % 2) != 0 && childPosition == childCount - 1) {
-        params.setFlexBasisPercent(1f);
-      } else {
-        params.setFlexBasisPercent(0.5f);
-      }
-    }
-    child.setLayoutParams(params);
+  public interface LayoutStrategy {
+    int getFlexDirection();
+
+    void setChildScaling(@NonNull CallParticipant callParticipant,
+                         @NonNull CallParticipantView callParticipantView,
+                         boolean isPortrait,
+                         int childCount);
+
+    void setChildLayoutParams(@NonNull View child, int childPosition, int childCount);
   }
 }

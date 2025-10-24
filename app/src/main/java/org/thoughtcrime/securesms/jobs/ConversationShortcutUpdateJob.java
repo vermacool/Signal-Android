@@ -1,13 +1,15 @@
 package org.thoughtcrime.securesms.jobs;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.RequiresApi;
+import androidx.annotation.Nullable;
 
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.database.ThreadDatabase;
+import org.signal.core.util.logging.Log;
+import org.thoughtcrime.securesms.database.SignalDatabase;
+import org.thoughtcrime.securesms.database.ThreadTable;
 import org.thoughtcrime.securesms.database.model.ThreadRecord;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.transport.RetryLaterException;
 import org.thoughtcrime.securesms.util.ConversationUtil;
@@ -23,13 +25,20 @@ import java.util.concurrent.TimeUnit;
  */
 public class ConversationShortcutUpdateJob extends BaseJob {
 
+  private static final String TAG = Log.tag(ConversationShortcutUpdateJob.class);
+
   public static final String KEY = "ConversationShortcutUpdateJob";
 
-  public ConversationShortcutUpdateJob() {
+  public static void enqueue() {
+    AppDependencies.getJobManager().add(new ConversationShortcutUpdateJob());
+  }
+
+  private ConversationShortcutUpdateJob() {
     this(new Parameters.Builder()
                        .setQueue("ConversationShortcutUpdateJob")
                        .setLifespan(TimeUnit.MINUTES.toMillis(15))
                        .setMaxInstancesForFactory(1)
+                       .setGlobalPriority(Parameters.PRIORITY_LOW)
                        .build());
   }
 
@@ -38,8 +47,8 @@ public class ConversationShortcutUpdateJob extends BaseJob {
   }
 
   @Override
-  public @NonNull Data serialize() {
-    return Data.EMPTY;
+  public @Nullable byte[] serialize() {
+    return null;
   }
 
   @Override
@@ -48,13 +57,23 @@ public class ConversationShortcutUpdateJob extends BaseJob {
   }
 
   @Override
-  @RequiresApi(ConversationUtil.CONVERSATION_SUPPORT_VERSION)
   protected void onRun() throws Exception {
-    ThreadDatabase  threadDatabase = DatabaseFactory.getThreadDatabase(context);
-    int             maxShortcuts   = ConversationUtil.getMaxShortcuts(context);
+    if (SignalStore.settings().getScreenLockEnabled()) {
+      Log.i(TAG, "Screen lock enabled. Clearing shortcuts.");
+      ConversationUtil.clearAllShortcuts(context);
+      return;
+    }
+
+    if (SignalStore.account().getAci() == null) {
+      Log.i(TAG, "Need ACI for group shortcuts");
+      return;
+    }
+
+    ThreadTable threadTable  = SignalDatabase.threads();
+    int         maxShortcuts = ConversationUtil.getMaxShortcuts(context);
     List<Recipient> ranked         = new ArrayList<>(maxShortcuts);
 
-    try (ThreadDatabase.Reader reader = threadDatabase.readerFor(threadDatabase.getRecentConversationList(maxShortcuts, false, false))) {
+    try (ThreadTable.Reader reader = threadTable.readerFor(threadTable.getRecentConversationList(maxShortcuts, false, false, false, true, true, false))) {
       ThreadRecord record;
       while ((record = reader.getNext()) != null) {
         ranked.add(record.getRecipient().resolve());
@@ -66,6 +85,8 @@ public class ConversationShortcutUpdateJob extends BaseJob {
     if (!success) {
       throw new RetryLaterException();
     }
+
+    ConversationUtil.removeLongLivedShortcuts(context, threadTable.getArchivedRecipients());
   }
 
   @Override
@@ -79,7 +100,7 @@ public class ConversationShortcutUpdateJob extends BaseJob {
 
   public static class Factory implements Job.Factory<ConversationShortcutUpdateJob> {
     @Override
-    public @NonNull ConversationShortcutUpdateJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull ConversationShortcutUpdateJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new ConversationShortcutUpdateJob(parameters);
     }
   }

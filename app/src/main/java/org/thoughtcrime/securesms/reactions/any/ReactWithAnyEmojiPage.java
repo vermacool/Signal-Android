@@ -4,7 +4,7 @@ import androidx.annotation.AttrRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
 
-import org.whispersystems.libsignal.util.guava.Preconditions;
+import org.whispersystems.signalservice.api.util.Preconditions;
 
 import java.util.List;
 import java.util.Objects;
@@ -25,6 +25,10 @@ class ReactWithAnyEmojiPage {
     Preconditions.checkArgument(!pageBlocks.isEmpty());
 
     this.pageBlocks = pageBlocks;
+  }
+
+  public @NonNull String getKey() {
+    return pageBlocks.get(0).getPageModel().getKey();
   }
 
   public @StringRes int getLabel() {

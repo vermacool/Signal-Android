@@ -7,8 +7,7 @@ import android.os.Bundle;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.navigation.NavGraph;
-import androidx.navigation.Navigation;
+import androidx.navigation.fragment.NavHostFragment;
 
 import org.thoughtcrime.securesms.PassphraseRequiredActivity;
 import org.thoughtcrime.securesms.R;
@@ -46,9 +45,11 @@ public class AddGroupDetailsActivity extends PassphraseRequiredActivity implemen
     if (bundle == null) {
       ArrayList<RecipientId>      recipientIds = getIntent().getParcelableArrayListExtra(EXTRA_RECIPIENTS);
       AddGroupDetailsFragmentArgs arguments    = new AddGroupDetailsFragmentArgs.Builder(recipientIds.toArray(new RecipientId[0])).build();
-      NavGraph                    graph        = Navigation.findNavController(this, R.id.nav_host_fragment).getGraph();
+      NavHostFragment             fragment     = NavHostFragment.create(R.navigation.create_group, arguments.toBundle());
 
-      Navigation.findNavController(this, R.id.nav_host_fragment).setGraph(graph, arguments.toBundle());
+      getSupportFragmentManager().beginTransaction()
+                                 .replace(R.id.nav_host_fragment, fragment)
+                                 .commit();
     }
   }
 
@@ -63,7 +64,7 @@ public class AddGroupDetailsActivity extends PassphraseRequiredActivity implemen
                              long threadId,
                              @NonNull List<Recipient> invitedMembers)
   {
-    Dialog dialog = GroupInviteSentDialog.showInvitesSent(this, invitedMembers);
+    Dialog dialog = GroupInviteSentDialog.showInvitesSent(this, this, invitedMembers);
     if (dialog != null) {
       dialog.setOnDismissListener((d) -> goToConversation(recipientId, threadId));
     } else {
@@ -72,7 +73,7 @@ public class AddGroupDetailsActivity extends PassphraseRequiredActivity implemen
   }
 
   void goToConversation(@NonNull RecipientId recipientId, long threadId) {
-    Intent intent = ConversationIntents.createBuilder(this, recipientId, threadId)
+    Intent intent = ConversationIntents.createBuilderSync(this, recipientId, threadId)
                                        .firstTimeInSelfCreatedGroup()
                                        .build();
 

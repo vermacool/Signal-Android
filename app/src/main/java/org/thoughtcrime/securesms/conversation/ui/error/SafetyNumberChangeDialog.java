@@ -1,5 +1,6 @@
 package org.thoughtcrime.securesms.conversation.ui.error;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.DialogInterface;
@@ -7,33 +8,35 @@ import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.Fragment;
-import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.Observer;
-import androidx.lifecycle.ViewModelProviders;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.annimon.stream.Stream;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.VerifyIdentityActivity;
-import org.thoughtcrime.securesms.database.IdentityDatabase;
-import org.thoughtcrime.securesms.database.MmsSmsDatabase;
-import org.thoughtcrime.securesms.database.model.MessageRecord;
+import org.thoughtcrime.securesms.database.model.IdentityRecord;
 import org.thoughtcrime.securesms.recipients.RecipientId;
+import org.thoughtcrime.securesms.verify.VerifyIdentityActivity;
 
 import java.util.Collection;
 import java.util.List;
 
 public final class SafetyNumberChangeDialog extends DialogFragment implements SafetyNumberChangeAdapter.Callbacks {
+
+  private static final String TAG = Log.tag(SafetyNumberChangeDialog.class);
 
   public static final String SAFETY_NUMBER_DIALOG = "SAFETY_NUMBER";
 
@@ -42,40 +45,20 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
   private static final String MESSAGE_TYPE_EXTRA           = "message_type";
   private static final String CONTINUE_TEXT_RESOURCE_EXTRA = "continue_text_resource";
   private static final String CANCEL_TEXT_RESOURCE_EXTRA   = "cancel_text_resource";
+  private static final String SKIP_CALLBACKS_EXTRA         = "skip_callbacks_extra";
 
   private SafetyNumberChangeViewModel viewModel;
   private SafetyNumberChangeAdapter   adapter;
   private View                        dialogView;
 
-  public static void show(@NonNull FragmentManager fragmentManager, @NonNull List<IdentityDatabase.IdentityRecord> identityRecords) {
-    List<String> ids = Stream.of(identityRecords)
-                             .filterNot(IdentityDatabase.IdentityRecord::isFirstUse)
-                             .map(record -> record.getRecipientId().serialize())
-                             .distinct()
-                             .toList();
-
+  public static void show(@NonNull FragmentManager fragmentManager, @NonNull RecipientId recipientId) {
     Bundle arguments = new Bundle();
-    arguments.putStringArray(RECIPIENT_IDS_EXTRA, ids.toArray(new String[0]));
-    arguments.putInt(CONTINUE_TEXT_RESOURCE_EXTRA, R.string.safety_number_change_dialog__send_anyway);
+    arguments.putStringArray(RECIPIENT_IDS_EXTRA, new String[] { recipientId.serialize() });
+    arguments.putInt(CONTINUE_TEXT_RESOURCE_EXTRA, R.string.safety_number_change_dialog__accept);
+    arguments.putBoolean(SKIP_CALLBACKS_EXTRA, true);
     SafetyNumberChangeDialog fragment = new SafetyNumberChangeDialog();
     fragment.setArguments(arguments);
     fragment.show(fragmentManager, SAFETY_NUMBER_DIALOG);
-  }
-
-  public static void show(@NonNull FragmentActivity fragmentActivity, @NonNull MessageRecord messageRecord) {
-    List<String> ids = Stream.of(messageRecord.getIdentityKeyMismatches())
-                             .map(mismatch -> mismatch.getRecipientId(fragmentActivity).serialize())
-                             .distinct()
-                             .toList();
-
-    Bundle arguments = new Bundle();
-    arguments.putStringArray(RECIPIENT_IDS_EXTRA, ids.toArray(new String[0]));
-    arguments.putLong(MESSAGE_ID_EXTRA, messageRecord.getId());
-    arguments.putString(MESSAGE_TYPE_EXTRA, messageRecord.isMms() ? MmsSmsDatabase.MMS_TRANSPORT : MmsSmsDatabase.SMS_TRANSPORT);
-    arguments.putInt(CONTINUE_TEXT_RESOURCE_EXTRA, R.string.safety_number_change_dialog__send_anyway);
-    SafetyNumberChangeDialog fragment = new SafetyNumberChangeDialog();
-    fragment.setArguments(arguments);
-    fragment.show(fragmentActivity.getSupportFragmentManager(), SAFETY_NUMBER_DIALOG);
   }
 
   public static void showForCall(@NonNull FragmentManager fragmentManager, @NonNull RecipientId recipientId) {
@@ -87,9 +70,9 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
     fragment.show(fragmentManager, SAFETY_NUMBER_DIALOG);
   }
 
-  public static void showForGroupCall(@NonNull FragmentManager fragmentManager, @NonNull List<IdentityDatabase.IdentityRecord> identityRecords) {
+  public static void showForGroupCall(@NonNull FragmentManager fragmentManager, @NonNull List<IdentityRecord> identityRecords) {
     List<String> ids = Stream.of(identityRecords)
-                             .filterNot(IdentityDatabase.IdentityRecord::isFirstUse)
+                             .filterNot(IdentityRecord::isFirstUse)
                              .map(record -> record.getRecipientId().serialize())
                              .distinct()
                              .toList();
@@ -123,7 +106,7 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
     fragment.show(fragmentManager, SAFETY_NUMBER_DIALOG);
   }
 
-  private SafetyNumberChangeDialog() { }
+  private SafetyNumberChangeDialog() {}
 
   @Override
   public @Nullable View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
@@ -139,10 +122,11 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
     long              messageId    = getArguments().getLong(MESSAGE_ID_EXTRA, -1);
     String            messageType  = getArguments().getString(MESSAGE_TYPE_EXTRA, null);
 
-    viewModel = ViewModelProviders.of(this, new SafetyNumberChangeViewModel.Factory(recipientIds, (messageId != -1) ? messageId : null, messageType)).get(SafetyNumberChangeViewModel.class);
+    viewModel = new ViewModelProvider(this, new SafetyNumberChangeViewModel.Factory(recipientIds, (messageId != -1) ? messageId : null, messageType)).get(SafetyNumberChangeViewModel.class);
     viewModel.getChangedRecipients().observe(getViewLifecycleOwner(), adapter::submitList);
   }
 
+  @SuppressLint("InflateParams")
   @Override
   public @NonNull Dialog onCreateDialog(@Nullable Bundle savedInstanceState) {
     int continueText = requireArguments().getInt(CONTINUE_TEXT_RESOURCE_EXTRA, android.R.string.ok);
@@ -150,19 +134,25 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
 
     dialogView = LayoutInflater.from(requireActivity()).inflate(R.layout.safety_number_change_dialog, null);
 
-    AlertDialog.Builder builder = new AlertDialog.Builder(requireActivity(), getTheme());
+    AlertDialog.Builder builder = new MaterialAlertDialogBuilder(requireActivity());
 
     configureView(dialogView);
 
     builder.setTitle(R.string.safety_number_change_dialog__safety_number_changes)
            .setView(dialogView)
-           .setCancelable(false)
            .setPositiveButton(continueText, this::handleSendAnyway)
            .setNegativeButton(cancelText, this::handleCancel);
 
     setCancelable(false);
 
-    return builder.create();
+    AlertDialog dialog = builder.create();
+    dialog.setOnShowListener(d -> {
+      Button positive = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+      positive.setEnabled(false);
+      viewModel.getTrustOrVerifyReady().observe(getViewLifecycleOwner(), positive::setEnabled);
+    });
+
+    return dialog;
   }
 
   @Override
@@ -184,12 +174,21 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
   }
 
   private void handleSendAnyway(DialogInterface dialogInterface, int which) {
+    Log.d(TAG, "handleSendAnyway");
+
+    boolean skipCallbacks = requireArguments().getBoolean(SKIP_CALLBACKS_EXTRA, false);
+
     Activity activity = getActivity();
     Callback callback;
-    if (activity instanceof Callback) {
+    if (activity instanceof Callback && !skipCallbacks) {
       callback = (Callback) activity;
     } else {
-      callback = null;
+      Fragment parent = getParentFragment();
+      if (parent instanceof Callback && !skipCallbacks) {
+        callback = (Callback) parent;
+      } else {
+        callback = null;
+      }
     }
 
     LiveData<TrustAndVerifyResult> trustOrVerifyResultLiveData = viewModel.trustOrVerifyChangedRecipients();
@@ -200,9 +199,11 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
         if (callback != null) {
           switch (result.getResult()) {
             case TRUST_AND_VERIFY:
+              Log.d(TAG, "Trust and verify");
               callback.onSendAnywayAfterSafetyNumberChange(result.getChangedRecipients());
               break;
             case TRUST_VERIFY_AND_RESEND:
+              Log.d(TAG, "Trust, verify, and resent");
               callback.onMessageResentAfterSafetyNumberChange();
               break;
           }
@@ -217,17 +218,21 @@ public final class SafetyNumberChangeDialog extends DialogFragment implements Sa
   private void handleCancel(@NonNull DialogInterface dialogInterface, int which) {
     if (getActivity() instanceof Callback) {
       ((Callback) getActivity()).onCanceled();
+    } else if (getParentFragment() instanceof Callback) {
+      ((Callback) getParentFragment()).onCanceled();
     }
   }
 
   @Override
-  public void onViewIdentityRecord(@NonNull IdentityDatabase.IdentityRecord identityRecord) {
-    startActivity(VerifyIdentityActivity.newIntent(requireContext(), identityRecord));
+  public void onViewIdentityRecord(@NonNull IdentityRecord identityRecord) {
+    VerifyIdentityActivity.startOrShowExchangeMessagesDialog(requireContext(), identityRecord);
   }
 
   public interface Callback {
     void onSendAnywayAfterSafetyNumberChange(@NonNull List<RecipientId> changedRecipients);
+
     void onMessageResentAfterSafetyNumberChange();
+
     void onCanceled();
   }
 }

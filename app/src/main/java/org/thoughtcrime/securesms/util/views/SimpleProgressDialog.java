@@ -1,22 +1,26 @@
 package org.thoughtcrime.securesms.util.views;
 
+import android.app.Activity;
 import android.content.Context;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.lifecycle.Lifecycle;
 
+import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.util.Util;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Helper class to show a fullscreen blocking indeterminate progress dialog.
+ * @deprecated  Replaced by {@link org.thoughtcrime.securesms.components.SignalProgressDialog}
  */
+@Deprecated
 public final class SimpleProgressDialog {
 
   private static final String TAG = Log.tag(SimpleProgressDialog.class);
@@ -61,33 +65,79 @@ public final class SimpleProgressDialog {
     AtomicLong                   shownAt               = new AtomicLong();
 
     Runnable showRunnable = () -> {
+      if (!isContextValid(context)) {
+        Log.w(TAG, "Context is no longer valid. Not showing dialog.");
+        return;
+      }
+
       Log.i(TAG, "Taking some time. Showing a progress dialog.");
       shownAt.set(System.currentTimeMillis());
       dialogAtomicReference.set(show(context));
     };
 
-    Util.runOnMainDelayed(showRunnable, delayMs);
+    ThreadUtil.runOnMainDelayed(showRunnable, delayMs);
 
-    return () -> {
-      Util.cancelRunnableOnMain(showRunnable);
-      Util.runOnMain(() -> {
-        AlertDialog alertDialog = dialogAtomicReference.getAndSet(null);
-        if (alertDialog != null) {
-          long beenShowingForMs = System.currentTimeMillis() - shownAt.get();
-          long remainingTimeMs  = minimumShowTimeMs - beenShowingForMs;
+    return new DismissibleDialog() {
+      @Override
+      public void dismiss() {
+        ThreadUtil.cancelRunnableOnMain(showRunnable);
+        ThreadUtil.runOnMain(() -> {
+          if (!isContextValid(context)) {
+            Log.w(TAG, "Context is no longer valid. Not dismissing dialog.");
+            return;
+          }
 
-          if (remainingTimeMs > 0) {
-            Util.runOnMainDelayed(alertDialog::dismiss, remainingTimeMs);
-          } else {
+          AlertDialog alertDialog = dialogAtomicReference.getAndSet(null);
+          if (alertDialog != null) {
+            long beenShowingForMs = System.currentTimeMillis() - shownAt.get();
+            long remainingTimeMs  = minimumShowTimeMs - beenShowingForMs;
+
+            if (remainingTimeMs > 0) {
+              ThreadUtil.runOnMainDelayed(() -> {
+                if (!isContextValid(context)) {
+                  Log.w(TAG, "Context is no longer valid. Not dismissing dialog.");
+                  return;
+                }
+
+                alertDialog.dismiss();
+              }, remainingTimeMs);
+            } else {
+              alertDialog.dismiss();
+            }
+          }
+        });
+      }
+
+      @Override
+      public void dismissNow() {
+        ThreadUtil.cancelRunnableOnMain(showRunnable);
+        ThreadUtil.runOnMain(() -> {
+          AlertDialog alertDialog = dialogAtomicReference.getAndSet(null);
+          if (alertDialog != null) {
             alertDialog.dismiss();
           }
-        }
-      });
+        });
+      }
     };
+  }
+
+  private static boolean isContextValid(@NonNull Context context) {
+    if (context instanceof AppCompatActivity) {
+      AppCompatActivity activity = (AppCompatActivity) context;
+      return !activity.isFinishing() && !activity.isDestroyed() && activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED);
+    } else if (context instanceof Activity) {
+      Activity activity = (Activity) context;
+      return !activity.isFinishing() && !activity.isDestroyed();
+    } else {
+      return true;
+    }
   }
 
   public interface DismissibleDialog {
     @AnyThread
     void dismiss();
+
+    @AnyThread
+    void dismissNow();
   }
 }

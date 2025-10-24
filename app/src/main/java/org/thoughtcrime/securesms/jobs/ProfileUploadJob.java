@@ -1,23 +1,15 @@
 package org.thoughtcrime.securesms.jobs;
 
-import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.signal.core.util.logging.Log;
-import org.signal.zkgroup.profiles.ProfileKey;
-import org.thoughtcrime.securesms.crypto.ProfileKeyUtil;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint;
-import org.thoughtcrime.securesms.profiles.AvatarHelper;
-import org.thoughtcrime.securesms.profiles.ProfileName;
-import org.thoughtcrime.securesms.recipients.Recipient;
-import org.thoughtcrime.securesms.util.TextSecurePreferences;
-import org.whispersystems.signalservice.api.SignalServiceAccountManager;
-import org.whispersystems.signalservice.api.util.StreamDetails;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
+import org.thoughtcrime.securesms.util.ProfileUtil;
 
 import java.util.concurrent.TimeUnit;
 
@@ -28,9 +20,6 @@ public final class ProfileUploadJob extends BaseJob {
   public static final String KEY = "ProfileUploadJob";
 
   public static final String QUEUE = "ProfileAlteration";
-
-  private final Context                     context;
-  private final SignalServiceAccountManager accountManager;
 
   public ProfileUploadJob() {
     this(new Job.Parameters.Builder()
@@ -44,27 +33,27 @@ public final class ProfileUploadJob extends BaseJob {
 
   private ProfileUploadJob(@NonNull Parameters parameters) {
     super(parameters);
-
-    this.context        = ApplicationDependencies.getApplication();
-    this.accountManager = ApplicationDependencies.getSignalServiceAccountManager();
   }
 
   @Override
   protected void onRun() throws Exception {
-    if (!TextSecurePreferences.isPushRegistered(context)) {
+    if (!SignalStore.account().isRegistered()) {
       Log.w(TAG, "Not registered. Skipping.");
       return;
     }
 
-    ProfileKey  profileKey  = ProfileKeyUtil.getSelfProfileKey();
-    ProfileName profileName = Recipient.self().getProfileName();
-    String      avatarPath;
+    if (SignalStore.account().isLinkedDevice() && !SignalStore.registration().hasDownloadedProfile()) {
+      Log.w(TAG, "Attempting to upload profile before downloading, forcing download first");
+      AppDependencies.getJobManager()
+                     .startChain(new RefreshOwnProfileJob())
+                     .then(new ProfileUploadJob())
+                     .enqueue();
 
-    try (StreamDetails avatar = AvatarHelper.getSelfProfileAvatarStream(context)) {
-      avatarPath = accountManager.setVersionedProfile(Recipient.self().getUuid().get(), profileKey, profileName.serialize(), avatar).orNull();
+      return;
     }
 
-    DatabaseFactory.getRecipientDatabase(context).setProfileAvatar(Recipient.self().getId(), avatarPath);
+    ProfileUtil.uploadProfile(context);
+    Log.i(TAG, "Profile uploaded.");
   }
 
   @Override
@@ -73,8 +62,8 @@ public final class ProfileUploadJob extends BaseJob {
   }
 
   @Override
-  public @NonNull Data serialize() {
-    return Data.EMPTY;
+  public @Nullable byte[] serialize() {
+    return null;
   }
 
   @Override
@@ -89,7 +78,7 @@ public final class ProfileUploadJob extends BaseJob {
   public static class Factory implements Job.Factory<ProfileUploadJob> {
 
     @Override
-    public @NonNull ProfileUploadJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull ProfileUploadJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new ProfileUploadJob(parameters);
     }
   }

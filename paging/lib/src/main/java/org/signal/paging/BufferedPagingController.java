@@ -1,9 +1,7 @@
 package org.signal.paging;
 
 import androidx.annotation.NonNull;
-import androidx.lifecycle.MutableLiveData;
 
-import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
@@ -20,20 +18,23 @@ import java.util.concurrent.Executors;
  * contains it. When invalidations come in, this class will just swap out the active controller with
  * a new one.
  */
-class BufferedPagingController<E> implements PagingController {
+class BufferedPagingController<Key, Data> implements PagingController<Key> {
 
-  private final PagedDataSource<E>       dataSource;
-  private final PagingConfig             config;
-  private final MutableLiveData<List<E>> liveData;
-  private final Executor                 serializationExecutor;
+  private final PagedDataSource<Key, Data>  dataSource;
+  private final PagingConfig                config;
+  private final DataStream<Data>            dataStream;
+  private final Executor                    serializationExecutor;
 
-  private PagingController activeController;
-  private int              lastRequestedIndex;
+  private PagingController<Key> activeController;
+  private int                   lastRequestedIndex;
 
-  BufferedPagingController(PagedDataSource<E> dataSource, PagingConfig config, @NonNull MutableLiveData<List<E>> liveData) {
+  BufferedPagingController(@NonNull PagedDataSource<Key, Data> dataSource,
+                           @NonNull PagingConfig config,
+                           @NonNull DataStream<Data> dataStream)
+  {
     this.dataSource            = dataSource;
     this.config                = config;
-    this.liveData              = liveData;
+    this.dataStream            = dataStream;
     this.serializationExecutor = Executors.newSingleThreadExecutor();
 
     this.activeController   = null;
@@ -57,8 +58,26 @@ class BufferedPagingController<E> implements PagingController {
         activeController.onDataInvalidated();
       }
 
-      activeController = new FixedSizePagingController<>(dataSource, config, liveData, dataSource.size());
+      activeController = new FixedSizePagingController<>(dataSource, config, dataStream, dataSource.size());
       activeController.onDataNeededAroundIndex(lastRequestedIndex);
+    });
+  }
+
+  @Override
+  public void onDataItemChanged(Key key) {
+    serializationExecutor.execute(() -> {
+      if (activeController != null) {
+        activeController.onDataItemChanged(key);
+      }
+    });
+  }
+
+  @Override
+  public void onDataItemInserted(Key key, int position) {
+    serializationExecutor.execute(() -> {
+      if (activeController != null) {
+        activeController.onDataItemInserted(key, position);
+      }
     });
   }
 }

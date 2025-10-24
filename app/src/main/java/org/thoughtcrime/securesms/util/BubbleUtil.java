@@ -16,10 +16,11 @@ import com.annimon.stream.Stream;
 
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.notifications.DefaultMessageNotifier;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.notifications.NotificationIds;
-import org.thoughtcrime.securesms.notifications.SingleRecipientNotificationBuilder;
+import org.thoughtcrime.securesms.notifications.v2.NotificationFactory;
+import org.thoughtcrime.securesms.notifications.v2.ConversationId;
 import org.thoughtcrime.securesms.preferences.widgets.NotificationPrivacyPreference;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.recipients.RecipientId;
@@ -32,6 +33,7 @@ import static org.thoughtcrime.securesms.util.ConversationUtil.CONVERSATION_SUPP
 public final class BubbleUtil {
 
   private static final String TAG = Log.tag(BubbleUtil.class);
+  private static String currentState = "";
 
   private BubbleUtil() {
   }
@@ -46,28 +48,58 @@ public final class BubbleUtil {
   @RequiresApi(CONVERSATION_SUPPORT_VERSION)
   @WorkerThread
   public static boolean canBubble(@NonNull Context context, @NonNull RecipientId recipientId, @Nullable Long threadId) {
-    if (threadId == null) {
-      Log.i(TAG, "Cannot bubble recipient without thread");
-      return false;
-    }
-
-    NotificationPrivacyPreference privacyPreference = TextSecurePreferences.getNotificationPrivacy(context);
-    if (!privacyPreference.isDisplayMessage()) {
-      Log.i(TAG, "Bubbles are not available when notification privacy settings are enabled.");
-      return false;
-    }
-
     Recipient recipient = Recipient.resolved(recipientId);
+    return canBubble(context, recipient, threadId);
+  }
+
+  @RequiresApi(CONVERSATION_SUPPORT_VERSION)
+  public static boolean canBubble(@NonNull Context context, @NonNull Recipient recipient, @Nullable Long threadId) {
+    if (threadId == null) {
+      Log.d(TAG, "Cannot bubble recipient without thread");
+      return false;
+    }
+
+    NotificationPrivacyPreference privacyPreference = SignalStore.settings().getMessageNotificationsPrivacy();
+    if (!privacyPreference.isDisplayContact()) {
+      Log.d(TAG, "Bubbles are not available when notification privacy settings are enabled.");
+      return false;
+    }
+
     if (recipient.isBlocked()) {
-      Log.i(TAG, "Cannot bubble blocked recipient");
+      Log.d(TAG, "Cannot bubble blocked recipient");
       return false;
     }
 
     NotificationManager notificationManager = ServiceUtil.getNotificationManager(context);
     NotificationChannel conversationChannel = notificationManager.getNotificationChannel(ConversationUtil.getChannelId(context, recipient),
-                                                                                         ConversationUtil.getShortcutId(recipientId));
+                                                                                         ConversationUtil.getShortcutId(recipient.getId()));
 
-    return notificationManager.areBubblesAllowed() || (conversationChannel != null && conversationChannel.canBubble());
+    final StringBuilder bubbleLoggingMessage = new StringBuilder("Bubble State:");
+    if (Build.VERSION.SDK_INT < 31) {
+      bubbleLoggingMessage.append("\tisBelowApi31 = true");
+    } else {
+      bubbleLoggingMessage.append("\tnm.areBubblesEnabled() = ").append(notificationManager.areBubblesEnabled());
+      bubbleLoggingMessage.append("\tnm.getBubblePreference() = ").append(notificationManager.getBubblePreference());
+    }
+
+    bubbleLoggingMessage.append("\tnm.areBubblesAllowed() = ").append(notificationManager.areBubblesAllowed());
+    if (conversationChannel != null) {
+      bubbleLoggingMessage.append("\tcc.canBubble(").append(conversationChannel.getId()).append(") = ").append(conversationChannel.canBubble());
+    } else {
+      bubbleLoggingMessage.append("\tcc = null");
+    }
+
+
+    boolean canBubble = (Build.VERSION.SDK_INT < 31 || (notificationManager.areBubblesEnabled() && notificationManager.getBubblePreference() != NotificationManager.BUBBLE_PREFERENCE_NONE)) &&
+                        (notificationManager.areBubblesAllowed() || (conversationChannel != null && conversationChannel.canBubble()));
+
+    bubbleLoggingMessage.append("\tFinal answer… canBubble: ").append(canBubble);
+    final String state = bubbleLoggingMessage.toString();
+    if (!state.equals(currentState)) {
+      Log.d(TAG, state);
+      currentState = state;
+    }
+    return canBubble;
   }
 
   /**
@@ -75,11 +107,12 @@ public final class BubbleUtil {
    */
   public static void displayAsBubble(@NonNull Context context, @NonNull RecipientId recipientId, long threadId) {
     if (Build.VERSION.SDK_INT >= CONVERSATION_SUPPORT_VERSION) {
+      ConversationId conversationId = ConversationId.forConversation(threadId);
       SignalExecutors.BOUNDED.execute(() -> {
         if (canBubble(context, recipientId, threadId)) {
           NotificationManager     notificationManager      = ServiceUtil.getNotificationManager(context);
           StatusBarNotification[] notifications            = notificationManager.getActiveNotifications();
-          int                     threadNotificationId     = NotificationIds.getNotificationIdForThread(threadId);
+          int                     threadNotificationId     = NotificationIds.getNotificationIdForThread(conversationId);
           Notification            activeThreadNotification = Stream.of(notifications)
                                                                    .filter(n -> n.getId() == threadNotificationId)
                                                                    .findFirst()
@@ -87,18 +120,10 @@ public final class BubbleUtil {
                                                                    .orElse(null);
 
           if (activeThreadNotification != null && activeThreadNotification.deleteIntent != null) {
-            ApplicationDependencies.getMessageNotifier().updateNotification(context, threadId, BubbleState.SHOWN);
+            AppDependencies.getMessageNotifier().forceBubbleNotification(context, conversationId);
           } else {
-            Recipient                          recipient = Recipient.resolved(recipientId);
-            SingleRecipientNotificationBuilder builder   = new SingleRecipientNotificationBuilder(context, TextSecurePreferences.getNotificationPrivacy(context));
-
-            builder.addMessageBody(recipient, recipient, "", System.currentTimeMillis(), null);
-            builder.setThread(recipient);
-            builder.setDefaultBubbleState(BubbleState.SHOWN);
-            builder.setGroup(DefaultMessageNotifier.NOTIFICATION_GROUP);
-
-            Log.d(TAG, "Posting Notification for requested bubble");
-            notificationManager.notify(NotificationIds.getNotificationIdForThread(threadId), builder.build());
+            Recipient recipient = Recipient.resolved(recipientId);
+            NotificationFactory.notifyToBubbleConversation(context, recipient, threadId);
           }
         }
       });

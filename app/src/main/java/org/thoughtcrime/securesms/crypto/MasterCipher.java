@@ -20,11 +20,10 @@ package org.thoughtcrime.securesms.crypto;
 import androidx.annotation.NonNull;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.util.Base64;
-import org.thoughtcrime.securesms.util.Hex;
-import org.whispersystems.libsignal.InvalidMessageException;
-import org.whispersystems.libsignal.ecc.Curve;
-import org.whispersystems.libsignal.ecc.ECPrivateKey;
+import org.signal.libsignal.protocol.InvalidMessageException;
+import org.signal.libsignal.protocol.ecc.ECPrivateKey;
+import org.signal.core.util.Base64;
+import org.signal.core.util.Hex;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -55,7 +54,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 public class MasterCipher {
 
-  private static final String TAG = MasterCipher.class.getSimpleName();
+  private static final String TAG = Log.tag(MasterCipher.class);
 
   private final MasterSecret masterSecret;
   private final Cipher encryptingCipher;
@@ -86,12 +85,12 @@ public class MasterCipher {
   }
 	
   public ECPrivateKey decryptKey(byte[] key)
-      throws org.whispersystems.libsignal.InvalidKeyException
+      throws org.signal.libsignal.protocol.InvalidKeyException
   {
     try {
-      return Curve.decodePrivatePoint(decryptBytes(key));
+      return new ECPrivateKey(decryptBytes(key));
     } catch (InvalidMessageException ime) {
-      throw new org.whispersystems.libsignal.InvalidKeyException(ime);
+      throw new org.signal.libsignal.protocol.InvalidKeyException(ime);
     }
   }
 	
@@ -153,7 +152,7 @@ public class MasterCipher {
 	
   private String encryptAndEncodeBytes(@NonNull  byte[] bytes) {
     byte[] encryptedAndMacBody = encryptBytes(bytes);
-    return Base64.encodeBytes(encryptedAndMacBody);
+    return Base64.encodeWithPadding(encryptedAndMacBody);
   }
 	
   private byte[] verifyMacBody(@NonNull Mac hmac, @NonNull byte[] encryptedAndMac) throws InvalidMessageException {

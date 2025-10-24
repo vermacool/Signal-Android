@@ -9,7 +9,7 @@ import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 
 import org.thoughtcrime.securesms.conversation.ui.error.SafetyNumberChangeRepository.SafetyNumberChangeState;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.thoughtcrime.securesms.util.livedata.LiveDataUtil;
 
@@ -22,6 +22,8 @@ public final class SafetyNumberChangeViewModel extends ViewModel {
   private final SafetyNumberChangeRepository             safetyNumberChangeRepository;
   private final MutableLiveData<Collection<RecipientId>> recipientIds;
   private final LiveData<SafetyNumberChangeState>        safetyNumberChangeState;
+  private final LiveData<List<ChangedRecipient>>         changedRecipients;
+  private final LiveData<Boolean>                        trustOrVerifyReady;
 
   private SafetyNumberChangeViewModel(@NonNull List<RecipientId> recipientIds,
                                       @Nullable Long messageId,
@@ -31,10 +33,16 @@ public final class SafetyNumberChangeViewModel extends ViewModel {
     this.safetyNumberChangeRepository = safetyNumberChangeRepository;
     this.recipientIds                 = new MutableLiveData<>(recipientIds);
     this.safetyNumberChangeState      = LiveDataUtil.mapAsync(this.recipientIds, ids -> this.safetyNumberChangeRepository.getSafetyNumberChangeState(ids, messageId, messageType));
+    this.changedRecipients            = Transformations.map(safetyNumberChangeState, SafetyNumberChangeState::getChangedRecipients);
+    this.trustOrVerifyReady           = Transformations.map(safetyNumberChangeState, Objects::nonNull);
   }
 
   @NonNull LiveData<List<ChangedRecipient>> getChangedRecipients() {
-    return Transformations.map(safetyNumberChangeState, SafetyNumberChangeState::getChangedRecipients);
+    return changedRecipients;
+  }
+
+  @NonNull LiveData<Boolean> getTrustOrVerifyReady() {
+    return trustOrVerifyReady;
   }
 
   @NonNull LiveData<TrustAndVerifyResult> trustOrVerifyChangedRecipients() {
@@ -63,7 +71,7 @@ public final class SafetyNumberChangeViewModel extends ViewModel {
 
     @Override
     public @NonNull <T extends ViewModel> T create(@NonNull Class<T> modelClass) {
-      SafetyNumberChangeRepository repo = new SafetyNumberChangeRepository(ApplicationDependencies.getApplication());
+      SafetyNumberChangeRepository repo = new SafetyNumberChangeRepository(AppDependencies.getApplication());
       return Objects.requireNonNull(modelClass.cast(new SafetyNumberChangeViewModel(recipientIds, messageId, messageType, repo)));
     }
   }

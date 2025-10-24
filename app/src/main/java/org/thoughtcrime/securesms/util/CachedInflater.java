@@ -10,8 +10,10 @@ import androidx.annotation.LayoutRes;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.asynclayoutinflater.appcompat.AsyncAppCompatFactory;
 import androidx.asynclayoutinflater.view.AsyncLayoutInflater;
 
+import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.concurrent.SignalExecutors;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.util.concurrent.SerialExecutor;
@@ -92,6 +94,7 @@ public class CachedInflater {
     private long  lastClearTime;
     private int   nightModeConfiguration;
     private float fontScale;
+    private int   layoutDirection;
 
     static ViewCache getInstance() {
       return INSTANCE;
@@ -102,14 +105,19 @@ public class CachedInflater {
       Configuration configuration                 = context.getResources().getConfiguration();
       int           currentNightModeConfiguration = ConfigurationUtil.getNightModeConfiguration(configuration);
       float         currentFontScale              = ConfigurationUtil.getFontScale(configuration);
+      int           currentLayoutDirection        = configuration.getLayoutDirection();
 
-      if (nightModeConfiguration != currentNightModeConfiguration || fontScale != currentFontScale) {
+      if (nightModeConfiguration != currentNightModeConfiguration ||
+          fontScale              != currentFontScale              ||
+          layoutDirection        != currentLayoutDirection)
+      {
         clear();
         nightModeConfiguration = currentNightModeConfiguration;
         fontScale              = currentFontScale;
+        layoutDirection        = currentLayoutDirection;
       }
 
-      AsyncLayoutInflater inflater = new AsyncLayoutInflater(context);
+      AsyncLayoutInflater inflater = new AsyncLayoutInflater(context, new AsyncAppCompatFactory());
 
       int  existingCount = Util.getOrDefault(cache, layoutRes, Collections.emptyList()).size();
       int  inflateCount  = Math.max(limit - existingCount, 0);
@@ -124,7 +132,7 @@ public class CachedInflater {
         }
 
         AsyncLayoutInflater.OnInflateFinishedListener onInflateFinishedListener = (view, resId, p) -> {
-          Util.assertMainThread();
+          ThreadUtil.assertMainThread();
           if (enqueueTime < lastClearTime) {
             Log.d(TAG, "Prefetch is no longer valid. Ignoring.");
             return;
@@ -146,7 +154,10 @@ public class CachedInflater {
 
     @MainThread
     @Nullable View pull(@LayoutRes int layoutRes, @NonNull Configuration configuration) {
-      if (this.nightModeConfiguration != ConfigurationUtil.getNightModeConfiguration(configuration) || this.fontScale != ConfigurationUtil.getFontScale(configuration)) {
+      if (this.nightModeConfiguration != ConfigurationUtil.getNightModeConfiguration(configuration) ||
+          this.fontScale              != ConfigurationUtil.getFontScale(configuration)              ||
+          this.layoutDirection        != configuration.getLayoutDirection())
+      {
         clear();
         return null;
       }

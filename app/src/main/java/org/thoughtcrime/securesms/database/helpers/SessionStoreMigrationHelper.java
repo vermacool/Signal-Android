@@ -4,22 +4,22 @@ package org.thoughtcrime.securesms.database.helpers;
 import android.content.ContentValues;
 import android.content.Context;
 
-import net.sqlcipher.database.SQLiteDatabase;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
 
 import org.signal.core.util.Conversions;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.database.SessionDatabase;
-import org.whispersystems.libsignal.state.SessionRecord;
-import org.whispersystems.libsignal.state.SessionState;
+import org.signal.libsignal.protocol.InvalidMessageException;
+import org.signal.libsignal.protocol.state.SessionRecord;
+import org.thoughtcrime.securesms.database.SessionTable;
 import org.whispersystems.signalservice.api.push.SignalServiceAddress;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 
-class SessionStoreMigrationHelper {
+public final class SessionStoreMigrationHelper {
 
-  private static final String TAG = SessionStoreMigrationHelper.class.getSimpleName();
+  private static final String TAG = Log.tag(SessionStoreMigrationHelper.class);
 
   private static final String SESSIONS_DIRECTORY_V2 = "sessions-v2";
   private static final Object FILE_LOCK             = new Object();
@@ -29,7 +29,7 @@ class SessionStoreMigrationHelper {
   private static final int PLAINTEXT_VERSION      = 3;
   private static final int CURRENT_VERSION        = 3;
 
-  static void migrateSessions(Context context, SQLiteDatabase database) {
+  public static void migrateSessions(Context context, SQLiteDatabase database) {
     File directory = new File(context.getFilesDir(), SESSIONS_DIRECTORY_V2);
 
     if (directory.exists()) {
@@ -64,9 +64,7 @@ class SessionStoreMigrationHelper {
 
             if (versionMarker == SINGLE_STATE_VERSION) {
               Log.i(TAG, "Migrating single state version: " + sessionFile.getAbsolutePath());
-              SessionState sessionState = new SessionState(serialized);
-
-              sessionRecord = new SessionRecord(sessionState);
+              sessionRecord = new SessionRecord(serialized);
             } else if (versionMarker >= ARCHIVE_STATES_VERSION) {
               Log.i(TAG, "Migrating session: " + sessionFile.getAbsolutePath());
               sessionRecord = new SessionRecord(serialized);
@@ -76,12 +74,12 @@ class SessionStoreMigrationHelper {
 
 
             ContentValues contentValues = new ContentValues();
-            contentValues.put(SessionDatabase.RECIPIENT_ID, address);
-            contentValues.put(SessionDatabase.DEVICE, deviceId);
-            contentValues.put(SessionDatabase.RECORD, sessionRecord.serialize());
+            contentValues.put(SessionTable.ADDRESS, address);
+            contentValues.put(SessionTable.DEVICE, deviceId);
+            contentValues.put(SessionTable.RECORD, sessionRecord.serialize());
 
-            database.insert(SessionDatabase.TABLE_NAME, null, contentValues);
-          } catch (NumberFormatException | IOException e) {
+            database.insert(SessionTable.TABLE_NAME, null, contentValues);
+          } catch (NumberFormatException | IOException | InvalidMessageException e) {
             Log.w(TAG, e);
           }
         }

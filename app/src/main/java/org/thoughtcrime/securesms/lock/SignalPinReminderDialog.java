@@ -3,7 +3,6 @@ package org.thoughtcrime.securesms.lock;
 import android.content.Context;
 import android.content.Intent;
 import android.text.Editable;
-import android.text.InputType;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -21,19 +20,19 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
-import androidx.autofill.HintConstants;
 import androidx.core.app.DialogCompat;
-import androidx.core.view.ViewCompat;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.contactshare.SimpleTextWatcher;
 import org.thoughtcrime.securesms.keyvalue.SignalStore;
-import org.thoughtcrime.securesms.lock.v2.CreateKbsPinActivity;
-import org.thoughtcrime.securesms.lock.v2.KbsConstants;
+import org.thoughtcrime.securesms.lock.v2.CreateSvrPinActivity;
+import org.thoughtcrime.securesms.lock.v2.SvrConstants;
 import org.thoughtcrime.securesms.util.ServiceUtil;
-import org.thoughtcrime.securesms.util.ThemeUtil;
 import org.thoughtcrime.securesms.util.ViewUtil;
+import org.whispersystems.signalservice.api.kbs.PinHashUtil;
 
 import java.util.Objects;
 
@@ -42,13 +41,13 @@ public final class SignalPinReminderDialog {
   private static final String TAG = Log.tag(SignalPinReminderDialog.class);
 
   public static void show(@NonNull Context context, @NonNull Launcher launcher, @NonNull Callback mainCallback) {
-    if (!SignalStore.kbsValues().hasPin()) {
+    if (!SignalStore.svr().hasPin()) {
       throw new AssertionError("Must have a PIN!");
     }
 
     Log.i(TAG, "Showing PIN reminder dialog.");
 
-    AlertDialog dialog = new AlertDialog.Builder(context, ThemeUtil.isDarkTheme(context) ? R.style.Theme_Signal_AlertDialog_Dark_Cornered_ColoredAccent : R.style.Theme_Signal_AlertDialog_Light_Cornered_ColoredAccent)
+    AlertDialog dialog = new MaterialAlertDialogBuilder(context, R.style.ThemeOverlay_Signal_MaterialAlertDialog_Wide)
                                         .setView(R.layout.kbs_pin_reminder_view)
                                         .setCancelable(false)
                                         .setOnCancelListener(d -> RegistrationLockReminders.scheduleReminder(context, false))
@@ -64,7 +63,7 @@ public final class SignalPinReminderDialog {
 
     EditText pinEditText = (EditText) DialogCompat.requireViewById(dialog, R.id.pin);
     TextView pinStatus   = (TextView) DialogCompat.requireViewById(dialog, R.id.pin_status);
-    TextView reminder    = (TextView) DialogCompat.requireViewById(dialog, R.id.reminder);
+    TextView reminder    = (TextView) DialogCompat.requireViewById(dialog, R.id.kbs_reminder_body);
     View     skip        = DialogCompat.requireViewById(dialog, R.id.skip);
     View     submit      = DialogCompat.requireViewById(dialog, R.id.submit);
 
@@ -72,22 +71,14 @@ public final class SignalPinReminderDialog {
     SpannableString forgotText   = new SpannableString(context.getString(R.string.KbsReminderDialog__forgot_pin));
 
     ViewUtil.focusAndShowKeyboard(pinEditText);
-    ViewCompat.setAutofillHints(pinEditText, HintConstants.AUTOFILL_HINT_PASSWORD);
 
-    switch (SignalStore.pinValues().getKeyboardType()) {
-      case NUMERIC:
-        pinEditText.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        break;
-      case ALPHA_NUMERIC:
-        pinEditText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        break;
-    }
+    SignalStore.pin().getKeyboardType().applyInputTypeTo(pinEditText);
 
     ClickableSpan clickableSpan = new ClickableSpan() {
       @Override
       public void onClick(@NonNull View widget) {
         dialog.dismiss();
-        launcher.launch(CreateKbsPinActivity.getIntentForPinChangeFromForgotPin(context), CreateKbsPinActivity.REQUEST_NEW_PIN);
+        launcher.launch(CreateSvrPinActivity.getIntentForPinChangeFromForgotPin(context), CreateSvrPinActivity.REQUEST_NEW_PIN);
       }
     };
 
@@ -113,14 +104,14 @@ public final class SignalPinReminderDialog {
 
     pinEditText.addTextChangedListener(new SimpleTextWatcher() {
 
-      private final String localHash = Objects.requireNonNull(SignalStore.kbsValues().getLocalPinHash());
+      private final String localHash = Objects.requireNonNull(SignalStore.svr().getLocalPinHash());
 
       @Override
       public void onTextChanged(String text) {
-        if (text.length() >= KbsConstants.MINIMUM_PIN_LENGTH) {
+        if (text.length() >= SvrConstants.MINIMUM_PIN_LENGTH) {
           submit.setEnabled(true);
 
-          if (PinHashing.verifyLocalPinHash(localHash, text)) {
+          if (PinHashUtil.verifyLocalPinHash(localHash, text)) {
             dialog.dismiss();
             mainCallback.onReminderCompleted(text, callback.hadWrongGuess());
           }
@@ -167,7 +158,7 @@ public final class SignalPinReminderDialog {
     private final String localPinHash;
 
     V2PinVerifier() {
-      localPinHash = SignalStore.kbsValues().getLocalPinHash();
+      localPinHash = SignalStore.svr().getLocalPinHash();
 
       if (localPinHash == null) throw new AssertionError("No local pin hash set at time of reminder");
     }
@@ -177,9 +168,9 @@ public final class SignalPinReminderDialog {
       if (pin == null) return;
       if (TextUtils.isEmpty(pin)) return;
 
-      if (pin.length() < KbsConstants.MINIMUM_PIN_LENGTH) return;
+      if (pin.length() < SvrConstants.MINIMUM_PIN_LENGTH) return;
 
-      if (PinHashing.verifyLocalPinHash(localPinHash, pin)) {
+      if (PinHashUtil.verifyLocalPinHash(localPinHash, pin)) {
         callback.onPinCorrect(pin);
       } else {
         callback.onPinWrong();

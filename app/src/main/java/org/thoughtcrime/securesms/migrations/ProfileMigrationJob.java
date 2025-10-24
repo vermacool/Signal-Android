@@ -1,10 +1,10 @@
 package org.thoughtcrime.securesms.migrations;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.dependencies.ApplicationDependencies;
-import org.thoughtcrime.securesms.jobmanager.Data;
+import org.thoughtcrime.securesms.dependencies.AppDependencies;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.jobs.ProfileUploadJob;
 
@@ -38,7 +38,7 @@ public final class ProfileMigrationJob extends MigrationJob {
   @Override
   public void performMigration() {
     Log.i(TAG, "Scheduling profile upload job");
-    ApplicationDependencies.getJobManager().add(new ProfileUploadJob());
+    AppDependencies.getJobManager().add(new ProfileUploadJob());
   }
 
   @Override
@@ -48,7 +48,7 @@ public final class ProfileMigrationJob extends MigrationJob {
 
   public static class Factory implements Job.Factory<ProfileMigrationJob> {
     @Override
-    public @NonNull ProfileMigrationJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull ProfileMigrationJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new ProfileMigrationJob(parameters);
     }
   }

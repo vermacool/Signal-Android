@@ -8,23 +8,25 @@ import android.view.View;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
-import androidx.appcompat.app.AlertDialog;
-import androidx.lifecycle.ViewModelProviders;
+import androidx.lifecycle.ViewModelProvider;
 
 import com.annimon.stream.Stream;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.thoughtcrime.securesms.ContactSelectionActivity;
-import org.thoughtcrime.securesms.ContactSelectionListFragment;
 import org.thoughtcrime.securesms.R;
-import org.thoughtcrime.securesms.contacts.ContactsCursorLoader;
+import org.thoughtcrime.securesms.contacts.ContactSelectionDisplayMode;
+import org.thoughtcrime.securesms.contacts.paged.ChatType;
+import org.thoughtcrime.securesms.contacts.selection.ContactSelectionArguments;
 import org.thoughtcrime.securesms.groups.ui.addtogroup.AddToGroupViewModel.Event;
 import org.thoughtcrime.securesms.recipients.RecipientId;
-import org.whispersystems.libsignal.util.guava.Optional;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Group selection activity, will add a single member to selected groups.
@@ -44,14 +46,14 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
   {
     Intent intent = new Intent(context, AddToGroupsActivity.class);
 
-    intent.putExtra(ContactSelectionListFragment.REFRESHABLE, false);
-    intent.putExtra(ContactSelectionListFragment.RECENTS, true);
+    intent.putExtra(ContactSelectionArguments.REFRESHABLE, false);
+    intent.putExtra(ContactSelectionArguments.RECENTS, true);
     intent.putExtra(ContactSelectionActivity.EXTRA_LAYOUT_RES_ID, R.layout.add_to_group_activity);
     intent.putExtra(EXTRA_RECIPIENT_ID, recipientId);
 
-    intent.putExtra(ContactSelectionListFragment.DISPLAY_MODE, ContactsCursorLoader.DisplayMode.FLAG_ACTIVE_GROUPS);
+    intent.putExtra(ContactSelectionArguments.DISPLAY_MODE, ContactSelectionDisplayMode.FLAG_ACTIVE_GROUPS | ContactSelectionDisplayMode.FLAG_GROUPS_AFTER_CONTACTS);
 
-    intent.putParcelableArrayListExtra(ContactSelectionListFragment.CURRENT_SELECTION, new ArrayList<>(currentGroupsMemberOf));
+    intent.putParcelableArrayListExtra(ContactSelectionArguments.CURRENT_SELECTION, new ArrayList<>(currentGroupsMemberOf));
 
     return intent;
   }
@@ -64,7 +66,7 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
 
     next = findViewById(R.id.next);
 
-    getToolbar().setHint(contactsFragment.isMulti() ? R.string.AddToGroupActivity_add_to_groups : R.string.AddToGroupActivity_add_to_group);
+    getContactFilterView().setHint(contactsFragment.isMulti() ? R.string.AddToGroupActivity_add_to_groups : R.string.AddToGroupActivity_add_to_group);
 
     next.setVisibility(contactsFragment.isMulti() ? View.VISIBLE : View.GONE);
 
@@ -72,8 +74,7 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
     next.setOnClickListener(v -> handleNextPressed());
 
     AddToGroupViewModel.Factory factory = new AddToGroupViewModel.Factory(getRecipientId());
-    viewModel = ViewModelProviders.of(this, factory)
-                                  .get(AddToGroupViewModel.class);
+    viewModel = new ViewModelProvider(this, factory).get(AddToGroupViewModel.class);
 
 
     viewModel.getEvents().observe(this, event -> {
@@ -83,12 +84,12 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
         Toast.makeText(this, ((Event.ToastEvent) event).getMessage(), Toast.LENGTH_SHORT).show();
       } else if (event instanceof Event.AddToSingleGroupConfirmationEvent) {
         Event.AddToSingleGroupConfirmationEvent addEvent = (Event.AddToSingleGroupConfirmationEvent) event;
-        new AlertDialog.Builder(this)
-                       .setTitle(addEvent.getTitle())
-                       .setMessage(addEvent.getMessage())
-                       .setPositiveButton(R.string.AddToGroupActivity_add, (dialog, which) -> viewModel.onAddToGroupsConfirmed(addEvent))
-                       .setNegativeButton(android.R.string.cancel, null)
-                       .show();
+        new MaterialAlertDialogBuilder(this)
+           .setTitle(addEvent.getTitle())
+           .setMessage(addEvent.getMessage())
+           .setPositiveButton(R.string.AddToGroupActivity_add, (dialog, which) -> viewModel.onAddToGroupsConfirmed(addEvent))
+           .setNegativeButton(android.R.string.cancel, null)
+           .show();
       } else if (event instanceof Event.LegacyGroupDenialEvent) {
         Toast.makeText(this, R.string.AddToGroupActivity_this_person_cant_be_added_to_legacy_groups, Toast.LENGTH_SHORT).show();
       } else {
@@ -112,7 +113,7 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
   }
 
   @Override
-  public boolean onBeforeContactSelected(Optional<RecipientId> recipientId, String number) {
+  public void onBeforeContactSelected(boolean isFromUnknownSearchKey, @NonNull Optional<RecipientId> recipientId, String number, @NonNull Optional<ChatType> chatType, @NonNull Consumer<Boolean> callback) {
     if (contactsFragment.isMulti()) {
       throw new UnsupportedOperationException("Not yet built to handle multi-select.");
 //      if (contactsFragment.hasQueryFilter()) {
@@ -128,18 +129,22 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
       }
     }
 
-    return true;
+    callback.accept(true);
   }
 
   @Override
-  public void onContactDeselected(Optional<RecipientId> recipientId, String number) {
+  public void onContactDeselected(@NonNull Optional<RecipientId> recipientId, String number, @NonNull Optional<ChatType> chatType) {
     if (contactsFragment.hasQueryFilter()) {
-      getToolbar().clear();
+      getContactFilterView().clear();
     }
 
     if (contactsFragment.getSelectedContactsCount() < MINIMUM_GROUP_SELECT_SIZE) {
       disableNext();
     }
+  }
+
+  @Override
+  public void onSelectionChanged() {
   }
 
   private void enableNext() {
@@ -154,7 +159,7 @@ public final class AddToGroupsActivity extends ContactSelectionActivity {
 
   private void handleNextPressed() {
     List<RecipientId> groupsRecipientIds = Stream.of(contactsFragment.getSelectedContacts())
-                                                 .map(selectedContact -> selectedContact.getOrCreateRecipientId(this))
+                                                 .map(selectedContact -> selectedContact.getOrCreateRecipientId())
                                                  .toList();
 
     viewModel.onContinueWithSelection(groupsRecipientIds);

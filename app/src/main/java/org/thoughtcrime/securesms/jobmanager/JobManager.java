@@ -7,19 +7,19 @@ import android.os.Build;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import org.signal.core.util.ThreadUtil;
 import org.signal.core.util.logging.Log;
-import org.thoughtcrime.securesms.database.DatabaseFactory;
 import org.thoughtcrime.securesms.jobmanager.impl.DefaultExecutorFactory;
-import org.thoughtcrime.securesms.jobmanager.impl.JsonDataSerializer;
+import org.thoughtcrime.securesms.jobmanager.persistence.JobSpec;
 import org.thoughtcrime.securesms.jobmanager.persistence.JobStorage;
-import org.thoughtcrime.securesms.jobmanager.workmanager.WorkManagerMigrator;
+import org.thoughtcrime.securesms.jobs.MinimalJobSpec;
 import org.thoughtcrime.securesms.util.Debouncer;
 import org.thoughtcrime.securesms.util.TextSecurePreferences;
 import org.thoughtcrime.securesms.util.Util;
 import org.thoughtcrime.securesms.util.concurrent.FilteredExecutor;
-import org.whispersystems.libsignal.util.guava.Optional;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -28,21 +28,24 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * Allows the scheduling of durable jobs that will be run as early as possible.
  */
 public class JobManager implements ConstraintObserver.Notifier {
 
-  private static final String TAG = JobManager.class.getSimpleName();
+  private static final String TAG = Log.tag(JobManager.class);
 
-  public static final int CURRENT_VERSION = 7;
+  public static final int CURRENT_VERSION = 12;
 
   private final Application   application;
   private final Configuration configuration;
@@ -53,45 +56,37 @@ public class JobManager implements ConstraintObserver.Notifier {
   @GuardedBy("emptyQueueListeners")
   private final Set<EmptyQueueListener> emptyQueueListeners = new CopyOnWriteArraySet<>();
 
-  private volatile boolean initialized;
+  private volatile boolean initialized = false;
+  private volatile boolean shutdown    = false;
 
   public JobManager(@NonNull Application application, @NonNull Configuration configuration) {
     this.application   = application;
     this.configuration = configuration;
-    this.executor      = new FilteredExecutor(configuration.getExecutorFactory().newSingleThreadExecutor("signal-JobManager"),
-                                              () -> {
-                                                 if (Util.isMainThread()) {
-                                                   return true;
-                                                 } else if (DatabaseFactory.inTransaction(application)) {
-                                                   Log.w(TAG, "Tried to add a job while in a transaction!", new Throwable());
-                                                   return true;
-                                                 } else {
-                                                   return false;
-                                                 }
-                                              });
+    this.executor      = new FilteredExecutor(configuration.getExecutorFactory().newSingleThreadExecutor("signal-JobManager"), () -> {
+      return ThreadUtil.isMainThread() || Thread.currentThread().getName().equals("Instr: org.thoughtcrime.securesms.testing.SignalTestRunner");
+    });
     this.jobTracker    = configuration.getJobTracker();
     this.jobController = new JobController(application,
                                            configuration.getJobStorage(),
                                            configuration.getJobInstantiator(),
                                            configuration.getConstraintFactories(),
-                                           configuration.getDataSerializer(),
                                            configuration.getJobTracker(),
                                            Build.VERSION.SDK_INT < 26 ? new AlarmManagerScheduler(application)
                                                                       : new CompositeScheduler(new InAppScheduler(this), new JobSchedulerScheduler(application)),
                                            new Debouncer(500),
-                                           this::onEmptyQueue);
+                                           this::onEmptyQueue,
+                                           configuration.getMinGeneralRunners(),
+                                           configuration.getMaxGeneralRunners(),
+                                           configuration.getGeneralRunnerIdleTimeout(),
+                                           configuration.getReservedJobRunners());
 
     executor.execute(() -> {
       synchronized (this) {
-        if (WorkManagerMigrator.needsMigration(application)) {
-          Log.i(TAG, "Detected an old WorkManager database. Migrating.");
-          WorkManagerMigrator.migrate(application, configuration.getJobStorage(), configuration.getDataSerializer());
-        }
-
+        Log.d(TAG, "Starting initialization: " + Thread.currentThread());
         JobStorage jobStorage = configuration.getJobStorage();
         jobStorage.init();
 
-        int latestVersion = configuration.getJobMigrator().migrate(jobStorage, configuration.getDataSerializer());
+        int latestVersion = configuration.getJobMigrator().migrate(jobStorage);
         TextSecurePreferences.setJobManagerVersion(application, latestVersion);
 
         jobController.init();
@@ -106,6 +101,10 @@ public class JobManager implements ConstraintObserver.Notifier {
 
         initialized = true;
         notifyAll();
+
+        jobController.wakeUp();
+
+        Log.d(TAG, "Initialized");
       }
     });
   }
@@ -114,19 +113,17 @@ public class JobManager implements ConstraintObserver.Notifier {
    * Begins the execution of jobs.
    */
   public void beginJobLoop() {
-    runOnExecutor(()-> {
-      int id = 0;
-
-      for (int i = 0; i < configuration.getJobThreadCount(); i++) {
-        new JobRunner(application, ++id, jobController, JobPredicate.NONE).start();
-      }
-
-      for (JobPredicate predicate : configuration.getReservedJobRunners()) {
-        new JobRunner(application, ++id, jobController, predicate).start();
-      }
-
+    runOnExecutor(() -> {
+      jobController.startJobRunners();
       jobController.wakeUp();
     });
+  }
+
+  /**
+   * Shuts down the job manager entirely. Should only be used for testing!
+   */
+  public void shutdown() {
+    shutdown = true;
   }
 
   /**
@@ -151,6 +148,14 @@ public class JobManager implements ConstraintObserver.Notifier {
    */
   public void removeListener(@NonNull JobTracker.JobListener listener) {
     jobTracker.removeListener(listener);
+  }
+
+  /**
+   * Returns the state of the first Job that matches the provided filter. Note that there will always be races here, and the result you get back may not be
+   * valid anymore by the time you get it. Use with caution.
+   */
+  public @Nullable JobTracker.JobState getFirstMatchingJobState(@NonNull JobTracker.JobFilter filter) {
+    return jobTracker.getFirstMatchingJobState(filter);
   }
 
   /**
@@ -181,7 +186,6 @@ public class JobManager implements ConstraintObserver.Notifier {
 
     runOnExecutor(() -> {
       jobController.submitJobWithExistingDependencies(job, Collections.emptyList(), dependsOnQueue);
-      jobController.wakeUp();
     });
   }
 
@@ -194,7 +198,38 @@ public class JobManager implements ConstraintObserver.Notifier {
 
     runOnExecutor(() -> {
       jobController.submitJobWithExistingDependencies(job, dependsOn, dependsOnQueue);
-      jobController.wakeUp();
+    });
+  }
+
+  public <T extends Job> void addAll(@NonNull List<T> jobs) {
+    if (jobs.isEmpty()) {
+      return;
+    }
+
+    for (Job job : jobs) {
+      jobTracker.onStateChange(job, JobTracker.JobState.PENDING);
+    }
+
+    runOnExecutor(() -> {
+      jobController.submitJobs(jobs);
+    });
+  }
+
+  public void addAllChains(@NonNull List<JobManager.Chain> chains) {
+    if (chains.isEmpty()) {
+      return;
+    }
+
+    for (Chain chain : chains) {
+      for (List<Job> jobList : chain.getJobListChain()) {
+        for (Job job : jobList) {
+          jobTracker.onStateChange(job, JobTracker.JobState.PENDING);
+        }
+      }
+    }
+
+    runOnExecutor(() -> {
+      jobController.submitNewJobChains(chains.stream().map(Chain::getJobListChain).collect(Collectors.toList()));
     });
   }
 
@@ -234,6 +269,36 @@ public class JobManager implements ConstraintObserver.Notifier {
   }
 
   /**
+   * Cancels all jobs in the specified queues. See {@link #cancel(String)} for details.
+   */
+  public void cancelAllInQueues(@NonNull Collection<String> queues) {
+    runOnExecutor(() -> {
+      for (String queue : queues) {
+        jobController.cancelAllInQueue(queue);
+      }
+    });
+  }
+
+  /**
+   * Perform an arbitrary update on enqueued jobs. Will not apply to jobs that are already running.
+   * You shouldn't use this if you can help it. You give yourself an opportunity to really screw
+   * things up.
+   */
+  public void update(@NonNull JobUpdater updater) {
+    runOnExecutor(() -> jobController.update(updater));
+  }
+
+  /**
+   * Search through the list of pending jobs and find all that match a given predicate. Note that there will always be races here, and the result you get back
+   * may not be valid anymore by the time you get it. Use with caution.
+   */
+  @WorkerThread
+  public @NonNull List<JobSpec> find(@NonNull Predicate<JobSpec> predicate) {
+    waitUntilInitialized();
+    return jobController.findJobs(predicate);
+  }
+
+  /**
    * Runs the specified job synchronously. Beware: All normal dependencies are respected, meaning
    * you must take great care where you call this. It could take a very long time to complete!
    *
@@ -260,14 +325,14 @@ public class JobManager implements ConstraintObserver.Notifier {
 
     try {
       if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
-        return Optional.absent();
+        return Optional.empty();
       }
     } catch (InterruptedException e) {
       Log.w(TAG, "Interrupted during runSynchronously()", e);
-      return Optional.absent();
+      return Optional.empty();
     }
 
-    return Optional.fromNullable(resultState.get());
+    return Optional.ofNullable(resultState.get());
   }
 
   /**
@@ -320,6 +385,11 @@ public class JobManager implements ConstraintObserver.Notifier {
 
   @Override
   public void onConstraintMet(@NonNull String reason) {
+    if (!initialized) {
+      Log.d(TAG, "Ignoring early onConstraintMet(" + reason + ")");
+      return;
+    }
+
     Log.i(TAG, "onConstraintMet(" + reason + ")");
     wakeUp();
   }
@@ -339,6 +409,44 @@ public class JobManager implements ConstraintObserver.Notifier {
     } catch (InterruptedException e) {
       Log.w(TAG, "Failed to finish flushing.", e);
     }
+  }
+
+  /**
+   * Can tell you if a queue is empty at the time of invocation. It is worth noting that the state
+   * of the queue could change immediately after this method returns due to a call on some other
+   * thread, and you should take that into consideration when using the result. If you want
+   * something to happen within a queue, the safest course of action will always be to create a
+   * job and place it in that queue.
+   *
+   * @return True if requested queue is empty at the time of invocation, otherwise false.
+   */
+  @WorkerThread
+  public boolean isQueueEmpty(@NonNull String queueKey) {
+    return areQueuesEmpty(Collections.singleton(queueKey));
+  }
+
+  /**
+   * See {@link #isQueueEmpty(String)}
+   *
+   * @return True if *all* requested queues are empty at the time of invocation, otherwise false.
+   */
+  @WorkerThread
+  public boolean areQueuesEmpty(@NonNull Set<String> queueKeys) {
+    waitUntilInitialized();
+    return jobController.areQueuesEmpty(queueKeys);
+  }
+
+  /**
+   * Can tell you if there are no jobs for the given factories at the time of invocation. It is worth noting
+   * that the state could change immediately after this method returns due to a call on some
+   * other thread, and you should take that into consideration when using the result.
+   *
+   * @return True if there are no jobs for the given factories at the time of invocation, otherwise false.
+   */
+  @WorkerThread
+  public boolean areFactoriesEmpty(@NonNull Set<String> factoryKeys) {
+    waitUntilInitialized();
+    return jobController.areFactoriesEmpty(factoryKeys);
   }
 
   /**
@@ -376,6 +484,10 @@ public class JobManager implements ConstraintObserver.Notifier {
    * it through here.
    */
   private void runOnExecutor(@NonNull Runnable runnable) {
+    if (shutdown) {
+      return;
+    }
+
     executor.execute(() -> {
       waitUntilInitialized();
       runnable.run();
@@ -422,7 +534,8 @@ public class JobManager implements ConstraintObserver.Notifier {
     private final JobManager jobManager;
     private final List<List<Job>> jobs;
 
-    private Chain(@NonNull JobManager jobManager, @NonNull List<? extends Job> jobs) {
+    @VisibleForTesting
+    public Chain(@NonNull JobManager jobManager, @NonNull List<? extends Job> jobs) {
       this.jobManager = jobManager;
       this.jobs       = new LinkedList<>();
 
@@ -444,49 +557,97 @@ public class JobManager implements ConstraintObserver.Notifier {
       jobManager.enqueueChain(this);
     }
 
-    private List<List<Job>> getJobListChain() {
+    public void enqueue(@NonNull JobTracker.JobListener listener) {
+      List<Job> lastChain          = jobs.get(jobs.size() - 1);
+      Job       lastJobInLastChain = lastChain.get(lastChain.size() - 1);
+
+      jobManager.addListener(lastJobInLastChain.getId(), listener);
+      enqueue();
+    }
+
+    public Optional<JobTracker.JobState> enqueueAndBlockUntilCompletion(long timeout) {
+      CountDownLatch                       latch       = new CountDownLatch(1);
+      AtomicReference<JobTracker.JobState> resultState = new AtomicReference<>();
+      JobTracker.JobListener               listener    = new JobTracker.JobListener() {
+        @Override
+        public void onStateChanged(@NonNull Job job, @NonNull JobTracker.JobState jobState) {
+          if (jobState.isComplete()) {
+            jobManager.removeListener(this);
+            resultState.set(jobState);
+            latch.countDown();
+          }
+        }
+      };
+
+      enqueue(listener);
+
+      try {
+        if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
+          return Optional.empty();
+        }
+      } catch (InterruptedException e) {
+        Log.w(TAG, "Interrupted during enqueueSynchronously()", e);
+        return Optional.empty();
+      }
+
+      return Optional.ofNullable(resultState.get());
+    }
+
+    @VisibleForTesting
+    public List<List<Job>> getJobListChain() {
       return jobs;
     }
   }
 
   public static class Configuration {
 
-    private final ExecutorFactory          executorFactory;
-    private final int                      jobThreadCount;
-    private final JobInstantiator          jobInstantiator;
-    private final ConstraintInstantiator   constraintInstantiator;
-    private final List<ConstraintObserver> constraintObservers;
-    private final Data.Serializer          dataSerializer;
-    private final JobStorage               jobStorage;
-    private final JobMigrator              jobMigrator;
-    private final JobTracker               jobTracker;
-    private final List<JobPredicate>       reservedJobRunners;
+    private final ExecutorFactory                 executorFactory;
+    private final int                             minGeneralRunners;
+    private final int                             maxGeneralRunners;
+    private final long                            generalRunnerIdleTimeout;
+    private final JobInstantiator                 jobInstantiator;
+    private final ConstraintInstantiator          constraintInstantiator;
+    private final List<ConstraintObserver>        constraintObservers;
+    private final JobStorage                      jobStorage;
+    private final JobMigrator                     jobMigrator;
+    private final JobTracker                      jobTracker;
+    private final List<Predicate<MinimalJobSpec>> reservedJobRunners;
 
-    private Configuration(int jobThreadCount,
+    private Configuration(int minGeneralRunners,
+                          int maxGeneralRunners,
+                          long generalRunnerIdleTimeout,
                           @NonNull ExecutorFactory executorFactory,
                           @NonNull JobInstantiator jobInstantiator,
                           @NonNull ConstraintInstantiator constraintInstantiator,
                           @NonNull List<ConstraintObserver> constraintObservers,
-                          @NonNull Data.Serializer dataSerializer,
                           @NonNull JobStorage jobStorage,
                           @NonNull JobMigrator jobMigrator,
                           @NonNull JobTracker jobTracker,
-                          @NonNull List<JobPredicate> reservedJobRunners)
+                          @NonNull List<Predicate<MinimalJobSpec>> reservedJobRunners)
     {
-      this.executorFactory        = executorFactory;
-      this.jobThreadCount         = jobThreadCount;
-      this.jobInstantiator        = jobInstantiator;
-      this.constraintInstantiator = constraintInstantiator;
-      this.constraintObservers    = new ArrayList<>(constraintObservers);
-      this.dataSerializer         = dataSerializer;
-      this.jobStorage             = jobStorage;
-      this.jobMigrator            = jobMigrator;
-      this.jobTracker             = jobTracker;
-      this.reservedJobRunners     = new ArrayList<>(reservedJobRunners);
+      this.executorFactory          = executorFactory;
+      this.minGeneralRunners        = minGeneralRunners;
+      this.maxGeneralRunners        = maxGeneralRunners;
+      this.generalRunnerIdleTimeout = generalRunnerIdleTimeout;
+      this.jobInstantiator          = jobInstantiator;
+      this.constraintInstantiator   = constraintInstantiator;
+      this.constraintObservers      = new ArrayList<>(constraintObservers);
+      this.jobStorage               = jobStorage;
+      this.jobMigrator              = jobMigrator;
+      this.jobTracker               = jobTracker;
+      this.reservedJobRunners       = new ArrayList<>(reservedJobRunners);
     }
 
-    int getJobThreadCount() {
-      return jobThreadCount;
+    int getMinGeneralRunners() {
+      return minGeneralRunners;
+    }
+
+    int getMaxGeneralRunners() {
+      return maxGeneralRunners;
+    }
+
+    long getGeneralRunnerIdleTimeout() {
+      return generalRunnerIdleTimeout;
     }
 
     @NonNull ExecutorFactory getExecutorFactory() {
@@ -506,10 +667,6 @@ public class JobManager implements ConstraintObserver.Notifier {
       return constraintObservers;
     }
 
-    @NonNull Data.Serializer getDataSerializer() {
-      return dataSerializer;
-    }
-
     @NonNull JobStorage getJobStorage() {
       return jobStorage;
     }
@@ -522,29 +679,40 @@ public class JobManager implements ConstraintObserver.Notifier {
       return jobTracker;
     }
 
-    @NonNull List<JobPredicate> getReservedJobRunners() {
+    @NonNull List<Predicate<MinimalJobSpec>> getReservedJobRunners() {
       return reservedJobRunners;
     }
 
     public static class Builder {
 
-      private ExecutorFactory                 executorFactory     = new DefaultExecutorFactory();
-      private int                             jobThreadCount      = Math.max(2, Math.min(Runtime.getRuntime().availableProcessors() - 1, 4));
-      private Map<String, Job.Factory>        jobFactories        = new HashMap<>();
-      private Map<String, Constraint.Factory> constraintFactories = new HashMap<>();
-      private List<ConstraintObserver>        constraintObservers = new ArrayList<>();
-      private Data.Serializer                 dataSerializer      = new JsonDataSerializer();
-      private JobStorage                      jobStorage          = null;
-      private JobMigrator                     jobMigrator         = null;
-      private JobTracker                      jobTracker          = new JobTracker();
-      private List<JobPredicate>              reservedJobRunners  = new ArrayList<>();
+      private ExecutorFactory                 executorFactory          = new DefaultExecutorFactory();
+      private int                             minGeneralRunners        = 4;
+      private int                             maxGeneralRunners        = 16;
+      private long                            generalRunnerIdleTimeout = TimeUnit.MINUTES.toMillis(1);
+      private Map<String, Job.Factory>        jobFactories             = new HashMap<>();
+      private Map<String, Constraint.Factory> constraintFactories      = new HashMap<>();
+      private List<ConstraintObserver>        constraintObservers      = new ArrayList<>();
+      private JobStorage                      jobStorage               = null;
+      private JobMigrator                     jobMigrator              = null;
+      private JobTracker                      jobTracker               = new JobTracker();
+      private List<Predicate<MinimalJobSpec>> reservedJobRunners       = new ArrayList<>();
 
-      public @NonNull Builder setJobThreadCount(int jobThreadCount) {
-        this.jobThreadCount = jobThreadCount;
+      public @NonNull Builder setMinGeneralRunners(int minGeneralRunners) {
+        this.minGeneralRunners = minGeneralRunners;
         return this;
       }
 
-      public @NonNull Builder addReservedJobRunner(@NonNull JobPredicate predicate) {
+      public @NonNull Builder setMaxGeneralRunners(int maxGeneralRunners) {
+        this.maxGeneralRunners = maxGeneralRunners;
+        return this;
+      }
+
+      public @NonNull Builder setGeneralRunnerIdleTimeout(long generalRunnerIdleTimeout) {
+        this.generalRunnerIdleTimeout = generalRunnerIdleTimeout;
+        return this;
+      }
+
+      public @NonNull Builder addReservedJobRunner(@NonNull Predicate<MinimalJobSpec> predicate) {
         this.reservedJobRunners.add(predicate);
         return this;
       }
@@ -569,11 +737,6 @@ public class JobManager implements ConstraintObserver.Notifier {
         return this;
       }
 
-      public @NonNull Builder setDataSerializer(@NonNull Data.Serializer dataSerializer) {
-        this.dataSerializer = dataSerializer;
-        return this;
-      }
-
       public @NonNull Builder setJobStorage(@NonNull JobStorage jobStorage) {
         this.jobStorage = jobStorage;
         return this;
@@ -585,12 +748,13 @@ public class JobManager implements ConstraintObserver.Notifier {
       }
 
       public @NonNull Configuration build() {
-        return new Configuration(jobThreadCount,
+        return new Configuration(minGeneralRunners,
+                                 maxGeneralRunners,
+                                 generalRunnerIdleTimeout,
                                  executorFactory,
                                  new JobInstantiator(jobFactories),
                                  new ConstraintInstantiator(constraintFactories),
                                  new ArrayList<>(constraintObservers),
-                                 dataSerializer,
                                  jobStorage,
                                  jobMigrator,
                                  jobTracker,

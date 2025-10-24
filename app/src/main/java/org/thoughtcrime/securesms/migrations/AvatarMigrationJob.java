@@ -1,11 +1,11 @@
 package org.thoughtcrime.securesms.migrations;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.signal.core.util.StreamUtil;
 import org.signal.core.util.logging.Log;
 import org.thoughtcrime.securesms.groups.GroupId;
-import org.thoughtcrime.securesms.jobmanager.Data;
 import org.thoughtcrime.securesms.jobmanager.Job;
 import org.thoughtcrime.securesms.phonenumbers.NumberUtil;
 import org.thoughtcrime.securesms.profiles.AvatarHelper;
@@ -62,10 +62,12 @@ public class AvatarMigrationJob extends MigrationJob {
     for (File file : files) {
       try {
         if (isValidFileName(file.getName())) {
-          Recipient recipient = Recipient.external(context, file.getName());
+          Recipient recipient = Recipient.external(file.getName());
           byte[]    data      = StreamUtil.readFully(new FileInputStream(file));
 
-          AvatarHelper.setAvatar(context, recipient.getId(), new ByteArrayInputStream(data));
+          if (recipient != null) {
+            AvatarHelper.setAvatar(context, recipient.getId(), new ByteArrayInputStream(data));
+          }
         } else {
           Log.w(TAG, "Invalid file name! Can't migrate this file. It'll just get deleted.");
         }
@@ -88,7 +90,7 @@ public class AvatarMigrationJob extends MigrationJob {
 
   public static class Factory implements Job.Factory<AvatarMigrationJob> {
     @Override
-    public @NonNull AvatarMigrationJob create(@NonNull Parameters parameters, @NonNull Data data) {
+    public @NonNull AvatarMigrationJob create(@NonNull Parameters parameters, @Nullable byte[] serializedData) {
       return new AvatarMigrationJob(parameters);
     }
   }
