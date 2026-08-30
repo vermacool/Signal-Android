@@ -13,15 +13,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.signal.core.models.AccountEntropyPool
 import org.signal.core.util.concurrent.SignalDispatchers
+import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.backup.v2.StagedBackupKeyRotations
 import org.thoughtcrime.securesms.dependencies.AppDependencies
 import org.thoughtcrime.securesms.jobs.RestoreOptimizedMediaJob
 import org.thoughtcrime.securesms.keyvalue.SignalStore
-import org.whispersystems.signalservice.api.AccountEntropyPool
 
 class BackupKeyDisplayViewModel : ViewModel(), BackupKeyCredentialManagerHandler {
+
+  companion object {
+    private val TAG = Log.tag(BackupKeyDisplayViewModel::class.java)
+  }
+
   private val internalUiState = MutableStateFlow(BackupKeyDisplayUiState())
   val uiState: StateFlow<BackupKeyDisplayUiState> = internalUiState.asStateFlow()
 
@@ -29,11 +35,15 @@ class BackupKeyDisplayViewModel : ViewModel(), BackupKeyCredentialManagerHandler
     internalUiState.update { it.copy(keySaveState = newState) }
   }
 
+  init {
+    getKeyRotationLimit()
+  }
+
   fun rotateBackupKey() {
     viewModelScope.launch {
       internalUiState.update { it.copy(rotationState = BackupKeyRotationState.GENERATING_KEY) }
 
-      val stagedKeyRotations = withContext(SignalDispatchers.IO) {
+      val stagedKeyRotations = withContext(SignalDispatchers.Default) {
         BackupRepository.stageBackupKeyRotations()
       }
 
@@ -61,6 +71,19 @@ class BackupKeyDisplayViewModel : ViewModel(), BackupKeyCredentialManagerHandler
     }
   }
 
+  fun getKeyRotationLimit() {
+    viewModelScope.launch(SignalDispatchers.IO) {
+      AppDependencies.archiveService
+        .getKeyRotationLimit()
+        .onRight { limit ->
+          internalUiState.update { it.copy(canRotateKey = limit.hasPermitsRemaining ?: true) }
+        }
+        .onLeft { error ->
+          Log.w(TAG, "Error while getting rotation limit: ${error::class.simpleName}. Default to allowing key rotations.")
+        }
+    }
+  }
+
   fun turnOffOptimizedStorageAndDownloadMedia() {
     SignalStore.backup.optimizeStorage = false
     // TODO - flag to notify when complete.
@@ -73,7 +96,8 @@ data class BackupKeyDisplayUiState(
   val keySaveState: BackupKeySaveState? = null,
   val isOptimizedStorageEnabled: Boolean = SignalStore.backup.optimizeStorage,
   val rotationState: BackupKeyRotationState = BackupKeyRotationState.NOT_STARTED,
-  val stagedKeyRotations: StagedBackupKeyRotations? = null
+  val stagedKeyRotations: StagedBackupKeyRotations? = null,
+  val canRotateKey: Boolean = true
 )
 
 enum class BackupKeyRotationState {

@@ -3,7 +3,6 @@ package org.thoughtcrime.securesms.delete;
 import androidx.annotation.NonNull;
 import androidx.core.util.Consumer;
 
-import com.annimon.stream.Stream;
 import com.google.i18n.phonenumbers.PhoneNumberUtil;
 
 import org.signal.core.util.E164Util;
@@ -15,28 +14,20 @@ import org.thoughtcrime.securesms.database.SignalDatabase;
 import org.thoughtcrime.securesms.database.model.GroupRecord;
 import org.thoughtcrime.securesms.database.model.InAppPaymentSubscriberRecord;
 import org.thoughtcrime.securesms.dependencies.AppDependencies;
+import org.thoughtcrime.securesms.groups.GroupChangeBusyException;
+import org.thoughtcrime.securesms.groups.GroupChangeFailedException;
 import org.thoughtcrime.securesms.groups.GroupManager;
 import org.thoughtcrime.securesms.net.SignalNetwork;
-import org.thoughtcrime.securesms.util.ServiceUtil;
+import org.signal.core.util.ServiceUtil;
 import org.whispersystems.signalservice.api.NetworkResultUtil;
-import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException;
+import org.signal.network.exceptions.NonSuccessfulResponseCodeException;
 import org.whispersystems.signalservice.internal.EmptyResponse;
 import org.whispersystems.signalservice.internal.ServiceResponse;
 
 import java.io.IOException;
-import java.text.Collator;
-import java.util.Comparator;
-import java.util.List;
 
 class DeleteAccountRepository {
   private static final String TAG = Log.tag(DeleteAccountRepository.class);
-
-  @NonNull List<Country> getAllCountries() {
-    return Stream.of(PhoneNumberUtil.getInstance().getSupportedRegions())
-                 .map(DeleteAccountRepository::getCountryForRegion)
-                 .sorted(new RegionComparator())
-                 .toList();
-  }
 
   @NonNull String getRegionDisplayName(@NonNull String region) {
     return E164Util.getRegionDisplayName(region).orElse("");
@@ -78,7 +69,8 @@ class DeleteAccountRepository {
 
       Log.i(TAG, "deleteAccount: attempting to leave groups...");
 
-      int groupsLeft = 0;
+      int groupsProcessed = 0;
+      int groupsFailed    = 0;
       try (GroupTable.Reader groups = SignalDatabase.groups().getGroups()) {
         GroupRecord groupRecord = groups.getNext();
         onDeleteAccountEvent.accept(new DeleteAccountEvent.LeaveGroupsProgress(groups.getCount(), 0));
@@ -87,9 +79,14 @@ class DeleteAccountRepository {
         while (groupRecord != null) {
           if (groupRecord.getId().isPush() && groupRecord.isActive()) {
             if (!groupRecord.isV1Group()) {
-              GroupManager.leaveGroup(AppDependencies.getApplication(), groupRecord.getId().requirePush(), true);
+              try {
+                GroupManager.leaveGroup(AppDependencies.getApplication(), groupRecord.getId().requirePush(), true);
+              } catch (IOException | GroupChangeBusyException | GroupChangeFailedException e) {
+                groupsFailed++;
+                Log.w(TAG, "deleteAccount: failed to leave a group, continuing with the rest.", e);
+              }
             }
-            onDeleteAccountEvent.accept(new DeleteAccountEvent.LeaveGroupsProgress(groups.getCount(), ++groupsLeft));
+            onDeleteAccountEvent.accept(new DeleteAccountEvent.LeaveGroupsProgress(groups.getCount(), ++groupsProcessed));
           }
 
           groupRecord = groups.getNext();
@@ -102,7 +99,11 @@ class DeleteAccountRepository {
         return;
       }
 
-      Log.i(TAG, "deleteAccount: successfully left all groups.");
+      if (groupsFailed > 0) {
+        Log.w(TAG, "deleteAccount: failed to leave " + groupsFailed + " group(s). Continuing with deletion anyway.");
+      } else {
+        Log.i(TAG, "deleteAccount: successfully left all groups.");
+      }
       Log.i(TAG, "deleteAccount: attempting to delete account from server...");
 
       try {
@@ -125,26 +126,5 @@ class DeleteAccountRepository {
         onDeleteAccountEvent.accept(DeleteAccountEvent.LocalDataDeletionFailed.INSTANCE);
       }
     });
-  }
-
-  private static @NonNull Country getCountryForRegion(@NonNull String region) {
-    return new Country(E164Util.getRegionDisplayName(region).orElse(""),
-                       PhoneNumberUtil.getInstance().getCountryCodeForRegion(region),
-                       region);
-  }
-
-  private static class RegionComparator implements Comparator<Country> {
-
-    private final Collator collator;
-
-    RegionComparator() {
-      collator = Collator.getInstance();
-      collator.setStrength(Collator.PRIMARY);
-    }
-
-    @Override
-    public int compare(Country lhs, Country rhs) {
-      return collator.compare(lhs.getDisplayName(), rhs.getDisplayName());
-    }
   }
 }

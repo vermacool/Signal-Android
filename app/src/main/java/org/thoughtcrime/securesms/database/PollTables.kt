@@ -172,6 +172,20 @@ class PollTables(context: Context?, databaseHelper: SignalDatabase?) : DatabaseT
     Log.d(TAG, "Remapped $fromId to $toId. count from polls: $countFromPoll from poll votes: $countFromVotes")
   }
 
+  override fun onDeletedRecipient(recipientId: RecipientId) {
+    val deletedFromPoll = writableDatabase
+      .delete(PollTable.TABLE_NAME)
+      .where("${PollTable.AUTHOR_ID} = ?", recipientId)
+      .run()
+
+    val deletedFromVotes = writableDatabase
+      .delete(PollVoteTable.TABLE_NAME)
+      .where("${PollVoteTable.VOTER_ID} = ?", recipientId)
+      .run()
+
+    Log.d(TAG, "Deleted recipient: $deletedFromPoll $deletedFromVotes")
+  }
+
   /**
    * Inserts a newly created poll with its options. Returns the newly created row id
    */
@@ -607,7 +621,7 @@ class PollTables(context: Context?, databaseHelper: SignalDatabase?) : DatabaseT
   /**
    * Maps message ids to its associated poll (if it exists)
    */
-  fun getPollsForMessages(messageIds: Collection<Long>): Map<Long, PollRecord> {
+  fun getPollsForMessages(messageIds: Collection<Long>, includePending: Boolean = true): Map<Long, PollRecord> {
     if (messageIds.isEmpty() || !Recipient.isSelfSet) {
       return emptyMap()
     }
@@ -625,9 +639,9 @@ class PollTables(context: Context?, databaseHelper: SignalDatabase?) : DatabaseT
         val (pendingAdds, pendingRemoves) = getPendingVotes(pollId)
         val pollOptions = getPollOptions(pollId).map { option ->
           val voters = pollVotes[option.key] ?: emptyList()
-          val voteState = if (pendingAdds.contains(option.key)) {
+          val voteState = if (includePending && pendingAdds.contains(option.key)) {
             VoteState.PENDING_ADD
-          } else if (pendingRemoves.contains(option.key)) {
+          } else if (includePending && pendingRemoves.contains(option.key)) {
             VoteState.PENDING_REMOVE
           } else if (voters.any { it.id == self }) {
             VoteState.ADDED
@@ -698,6 +712,13 @@ class PollTables(context: Context?, databaseHelper: SignalDatabase?) : DatabaseT
       .where("${PollTable.ID} = ? ", pollId)
       .run()
       .readToSingleBoolean()
+  }
+
+  fun deletePoll(messageId: Long) {
+    writableDatabase
+      .delete(PollTable.TABLE_NAME)
+      .where("${PollTable.MESSAGE_ID} = ?", messageId)
+      .run()
   }
 
   private fun isPending(pollId: Long, optionId: Long, voterId: Long): Boolean {

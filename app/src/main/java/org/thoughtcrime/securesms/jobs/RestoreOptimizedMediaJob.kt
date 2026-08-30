@@ -31,6 +31,11 @@ class RestoreOptimizedMediaJob private constructor(parameters: Parameters) : Job
 
     @JvmStatic
     fun enqueueIfNecessary() {
+      if (SignalStore.account.isLinkedDevice && SignalStore.backup.optimizeStorage) {
+        Log.w(TAG, "Storage optimization is not supported on linked devices. Disabling and restoring all media.")
+        SignalStore.backup.optimizeStorage = false
+      }
+
       if (SignalStore.backup.backsUpMedia && !SignalStore.backup.optimizeStorage) {
         AppDependencies.jobManager.add(RestoreOptimizedMediaJob())
       }
@@ -66,6 +71,8 @@ class RestoreOptimizedMediaJob private constructor(parameters: Parameters) : Job
 
     ArchiveRestoreProgress.onStartMediaRestore()
 
+    BackupMediaRestoreService.start(context, context.getString(R.string.BackupStatus__restoring_media))
+
     restorableAttachments
       .forEach {
         val job = RestoreAttachmentJob.forOffloadedRestore(
@@ -78,7 +85,6 @@ class RestoreOptimizedMediaJob private constructor(parameters: Parameters) : Job
         jobManager.add(job)
       }
 
-    BackupMediaRestoreService.start(context, context.getString(R.string.BackupStatus__restoring_media))
     ArchiveRestoreProgress.onRestoringMedia()
 
     RestoreAttachmentJob.Queues.OFFLOAD_RESTORE.forEach { queue ->

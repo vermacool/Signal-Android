@@ -7,12 +7,16 @@
 
 package org.thoughtcrime.securesms.components.settings.app.internal.search
 
+import androidx.activity.compose.LocalActivity
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
@@ -24,14 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.viewModels
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import org.signal.core.ui.compose.ComposeFragment
 import org.signal.core.ui.compose.DayNightPreviews
-import org.signal.core.ui.compose.theme.SignalTheme
-import org.thoughtcrime.securesms.compose.ComposeFragment
+import org.signal.core.ui.compose.Previews
 import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.recipients.ui.bottomsheet.RecipientBottomSheetDialogFragment
 import java.util.UUID
@@ -62,6 +65,7 @@ fun InternalSearchFragmentScreen(query: String, results: ImmutableList<InternalS
       modifier = modifier
         .fillMaxWidth()
         .background(backgroundColor)
+        .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
       item(key = -1) {
         SearchBar(query, onSearchUpdated)
@@ -87,7 +91,7 @@ fun SearchBar(query: String, onSearchUpdated: (String) -> Unit, modifier: Modifi
 
 @Composable
 fun ResultItem(result: InternalSearchResult, modifier: Modifier = Modifier) {
-  val activity = LocalContext.current as? AppCompatActivity
+  val activity = LocalActivity.current as? AppCompatActivity
 
   Column(
     modifier = modifier
@@ -110,7 +114,7 @@ fun ResultItem(result: InternalSearchResult, modifier: Modifier = Modifier) {
 @DayNightPreviews
 @Composable
 fun InternalSearchScreenPreview() {
-  SignalTheme {
+  Previews.Preview {
     InternalSearchFragmentScreen(
       query = "",
       results = persistentListOf(

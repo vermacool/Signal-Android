@@ -6,20 +6,24 @@
 package org.thoughtcrime.securesms.backup
 
 import androidx.annotation.WorkerThread
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.withContext
+import org.signal.core.models.database.AttachmentId
 import org.signal.core.util.bytes
 import org.signal.core.util.logging.Log
 import org.signal.core.util.throttleLatest
 import org.thoughtcrime.securesms.BuildConfig
-import org.thoughtcrime.securesms.attachments.AttachmentId
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.database.SignalDatabase
 import org.thoughtcrime.securesms.dependencies.AppDependencies
@@ -46,15 +50,18 @@ object ArchiveUploadProgress {
 
   private val TAG = Log.tag(ArchiveUploadProgress::class)
 
-  private val PROGRESS_NONE = ArchiveUploadProgressState(
-    state = ArchiveUploadProgressState.State.None
-  )
+  private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
   private val _progress: MutableSharedFlow<Unit> = MutableSharedFlow(replay = 1)
 
-  private var uploadProgress: ArchiveUploadProgressState = SignalStore.backup.archiveUploadState ?: PROGRESS_NONE
+  private var uploadProgress: ArchiveUploadProgressState = SignalStore.backup.archiveUploadState ?: ArchiveUploadProgressState(
+    state = ArchiveUploadProgressState.State.None
+  )
 
   private val attachmentProgress: MutableMap<AttachmentId, AttachmentProgressDetails> = ConcurrentHashMap()
+
+  /** Whether the media upload in flight began as part of a backup export. Not persisted, so a restart mid-upload defers CDN recording to the next backup. */
+  private var mediaUploadStartedByBackup: Boolean = false
 
   private var debugAttachmentStartTime: Long = 0
   private val debugTotalAttachments: AtomicInteger = AtomicInteger(0)
@@ -63,7 +70,7 @@ object ArchiveUploadProgress {
   /**
    * Observe this to get updates on the current upload progress.
    */
-  val progress: Flow<ArchiveUploadProgressState> = _progress
+  val progress: SharedFlow<ArchiveUploadProgressState> = _progress
     .throttleLatest(500.milliseconds) {
       uploadProgress.state == ArchiveUploadProgressState.State.None ||
         (uploadProgress.state == ArchiveUploadProgressState.State.UploadBackupFile && uploadProgress.backupFileUploadedBytes == 0L) ||
@@ -76,14 +83,29 @@ object ArchiveUploadProgress {
 
       if (!SignalStore.backup.backsUpMedia) {
         Log.i(TAG, "Doesn't upload media. Done!")
-        return@map PROGRESS_NONE
+        SignalStore.backup.finishedInitialBackup = true
+        return@map uploadProgress.copy(
+          state = ArchiveUploadProgressState.State.None,
+          backupPhase = ArchiveUploadProgressState.BackupPhase.BackupPhaseNone
+        )
       }
 
       val pendingMediaUploadBytes = SignalDatabase.attachments.getPendingArchiveUploadBytes() - attachmentProgress.values.sumOf { it.bytesUploaded }
       if (pendingMediaUploadBytes <= 0) {
         Log.i(TAG, "No more pending bytes. Done!")
         Log.d(TAG, "Upload finished! " + buildDebugStats(debugAttachmentStartTime, debugTotalAttachments.get(), debugTotalBytes.get()))
-        return@map PROGRESS_NONE
+
+        if (uploadProgress.mediaTotalBytes > 0 && mediaUploadStartedByBackup) {
+          Log.i(TAG, "We uploaded media as part of the backup. We should enqueue another backup now to ensure that CDN info is properly written.")
+          mediaUploadStartedByBackup = false
+          BackupMessagesJob.enqueue()
+        }
+        SignalStore.backup.finishedInitialBackup = true
+        return@map uploadProgress.copy(
+          state = ArchiveUploadProgressState.State.None,
+          backupPhase = ArchiveUploadProgressState.BackupPhase.BackupPhaseNone,
+          mediaUploadedBytes = uploadProgress.mediaTotalBytes
+        )
       }
 
       // It's possible that new attachments may be pending upload after we start a backup.
@@ -92,7 +114,7 @@ object ArchiveUploadProgress {
       // the progress bar may occasionally be including media that is not actually referenced in the active backup file.
       val totalMediaUploadBytes = max(uploadProgress.mediaTotalBytes, pendingMediaUploadBytes)
 
-      ArchiveUploadProgressState(
+      uploadProgress.copy(
         state = ArchiveUploadProgressState.State.UploadMedia,
         mediaUploadedBytes = totalMediaUploadBytes - pendingMediaUploadBytes,
         mediaTotalBytes = totalMediaUploadBytes
@@ -102,12 +124,21 @@ object ArchiveUploadProgress {
       updateState(notify = false) { updated }
     }
     .onStart { emit(uploadProgress) }
-    .flowOn(Dispatchers.IO)
+    .flowOn(Dispatchers.Default)
+    .shareIn(scope, SharingStarted.Eagerly, replay = 1)
+
+  init {
+    _progress.tryEmit(Unit)
+  }
 
   val inProgress
-    get() = uploadProgress.state != ArchiveUploadProgressState.State.None
+    get() = uploadProgress.state != ArchiveUploadProgressState.State.None && uploadProgress.state != ArchiveUploadProgressState.State.UserCanceled
 
   fun begin() {
+    if (!SignalStore.backup.finishedInitialBackup) {
+      SignalStore.backup.uploadBannerVisible = true
+    }
+
     updateState(overrideCancel = true) {
       ArchiveUploadProgressState(
         state = ArchiveUploadProgressState.State.Export
@@ -115,7 +146,13 @@ object ArchiveUploadProgress {
     }
   }
 
+  fun triggerUpdate() {
+    _progress.tryEmit(Unit)
+  }
+
   fun cancel() {
+    SignalStore.backup.uploadBannerVisible = false
+
     updateState {
       ArchiveUploadProgressState(
         state = ArchiveUploadProgressState.State.UserCanceled
@@ -169,6 +206,10 @@ object ArchiveUploadProgress {
   fun onAttachmentSectionStarted(totalAttachmentBytes: Long) {
     debugAttachmentStartTime = System.currentTimeMillis()
     attachmentProgress.clear()
+
+    // Only a backup walks the export/upload states on its way here
+    mediaUploadStartedByBackup = uploadProgress.state == ArchiveUploadProgressState.State.Export || uploadProgress.state == ArchiveUploadProgressState.State.UploadBackupFile
+
     updateState {
       ArchiveUploadProgressState(
         state = ArchiveUploadProgressState.State.UploadMedia,
@@ -205,10 +246,7 @@ object ArchiveUploadProgress {
 
   fun onMessageBackupFinishedEarly() {
     resetState()
-  }
-
-  fun onValidationFailure() {
-    resetState()
+    SignalStore.backup.finishedInitialBackup = true
   }
 
   fun onMainBackupFileUploadFailure() {
@@ -220,7 +258,12 @@ object ArchiveUploadProgress {
     if (shouldRevertToUploadMedia) {
       onAttachmentSectionStarted(SignalDatabase.attachments.getPendingArchiveUploadBytes())
     } else {
-      updateState { PROGRESS_NONE }
+      updateState {
+        it.copy(
+          state = ArchiveUploadProgressState.State.None,
+          backupPhase = ArchiveUploadProgressState.BackupPhase.BackupPhaseNone
+        )
+      }
     }
   }
 

@@ -1,13 +1,11 @@
 package org.thoughtcrime.securesms.components.settings.app.privacy.pnp
 
 import android.content.res.Configuration
-import android.os.Bundle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -15,11 +13,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.viewModels
@@ -27,30 +22,21 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
+import org.signal.core.ui.compose.ComposeFragment
 import org.signal.core.ui.compose.Dividers
+import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Rows
 import org.signal.core.ui.compose.Scaffolds
+import org.signal.core.ui.compose.SignalIcons
+import org.signal.core.ui.compose.Snackbars
 import org.signal.core.ui.compose.Texts
-import org.signal.core.ui.compose.theme.SignalTheme
+import org.signal.core.ui.compose.showSnackbar
 import org.thoughtcrime.securesms.R
-import org.thoughtcrime.securesms.compose.ComposeFragment
-import org.thoughtcrime.securesms.compose.StatusBarColorNestedScrollConnection
 import org.signal.core.ui.R as CoreUiR
 
 class PhoneNumberPrivacySettingsFragment : ComposeFragment() {
 
   private val viewModel: PhoneNumberPrivacySettingsViewModel by viewModels()
-  private lateinit var statusBarNestedScrollConnection: StatusBarColorNestedScrollConnection
-
-  override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-    statusBarNestedScrollConnection = StatusBarColorNestedScrollConnection(requireActivity())
-  }
-
-  override fun onResume() {
-    super.onResume()
-    statusBarNestedScrollConnection.setColorImmediate()
-  }
 
   @Composable
   override fun FragmentContent() {
@@ -62,7 +48,6 @@ class PhoneNumberPrivacySettingsFragment : ComposeFragment() {
       state = state,
       snackbarHostState = snackbarHostState,
       onNavigationClick = { findNavController().popBackStack() },
-      statusBarNestedScrollConnection = statusBarNestedScrollConnection,
       onEveryoneCanSeeMyNumberClicked = viewModel::setEveryoneCanSeeMyNumber,
       onNobodyCanSeeMyNumberClicked = viewModel::setNobodyCanSeeMyNumber,
       onEveryoneCanFindMeByNumberClicked = viewModel::setEveryoneCanFindMeByMyNumber,
@@ -73,7 +58,7 @@ class PhoneNumberPrivacySettingsFragment : ComposeFragment() {
           lifecycleScope.launch {
             snackbarHostState.showSnackbar(
               message = snackbarMessage,
-              duration = SnackbarDuration.Short
+              duration = Snackbars.Duration.SHORT
             )
           }
         }
@@ -96,7 +81,6 @@ private fun Screen(
   state: PhoneNumberPrivacySettingsState,
   snackbarHostState: SnackbarHostState = SnackbarHostState(),
   onNavigationClick: () -> Unit = {},
-  statusBarNestedScrollConnection: StatusBarColorNestedScrollConnection? = null,
   onEveryoneCanSeeMyNumberClicked: () -> Unit = {},
   onNobodyCanSeeMyNumberClicked: () -> Unit = {},
   onEveryoneCanFindMeByNumberClicked: () -> Unit = {},
@@ -105,12 +89,11 @@ private fun Screen(
   Scaffolds.Settings(
     title = stringResource(id = R.string.preferences_app_protection__phone_number),
     onNavigationClick = onNavigationClick,
-    navigationIcon = ImageVector.vectorResource(id = R.drawable.symbol_arrow_start_24),
+    navigationIcon = SignalIcons.ArrowStart.imageVector,
     navigationContentDescription = stringResource(id = R.string.Material3SearchToolbar__close),
     snackbarHost = {
       SnackbarHost(snackbarHostState)
-    },
-    modifier = statusBarNestedScrollConnection?.let { Modifier.nestedScroll(it) } ?: Modifier
+    }
   ) { contentPadding ->
     Box(modifier = Modifier.padding(contentPadding)) {
       LazyColumn {
@@ -203,7 +186,7 @@ private fun Screen(
 @Preview(name = "Dark Theme", group = "Screen", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun ScreenPreviewSharingAndDiscoverable() {
-  SignalTheme {
+  Previews.Preview {
     Screen(
       state = PhoneNumberPrivacySettingsState(
         phoneNumberSharing = true,
@@ -217,7 +200,7 @@ private fun ScreenPreviewSharingAndDiscoverable() {
 @Preview(name = "Dark Theme", group = "Screen", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun ScreenPreviewNotSharingDiscoverable() {
-  SignalTheme {
+  Previews.Preview {
     Screen(
       state = PhoneNumberPrivacySettingsState(
         phoneNumberSharing = false,
@@ -231,7 +214,7 @@ private fun ScreenPreviewNotSharingDiscoverable() {
 @Preview(name = "Dark Theme", group = "Screen", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun ScreenPreviewNotSharingNotDiscoverable() {
-  SignalTheme {
+  Previews.Preview {
     Screen(
       state = PhoneNumberPrivacySettingsState(
         phoneNumberSharing = false,

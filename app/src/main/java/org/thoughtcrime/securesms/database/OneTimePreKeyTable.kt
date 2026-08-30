@@ -2,6 +2,7 @@ package org.thoughtcrime.securesms.database
 
 import android.content.Context
 import androidx.core.content.contentValuesOf
+import org.signal.core.models.ServiceId
 import org.signal.core.util.Base64
 import org.signal.core.util.SqlUtil
 import org.signal.core.util.delete
@@ -14,7 +15,6 @@ import org.signal.libsignal.protocol.ecc.ECKeyPair
 import org.signal.libsignal.protocol.ecc.ECPrivateKey
 import org.signal.libsignal.protocol.ecc.ECPublicKey
 import org.signal.libsignal.protocol.state.PreKeyRecord
-import org.whispersystems.signalservice.api.push.ServiceId
 import java.io.IOException
 
 class OneTimePreKeyTable(context: Context, databaseHelper: SignalDatabase) : DatabaseTable(context, databaseHelper) {
@@ -76,6 +76,14 @@ class OneTimePreKeyTable(context: Context, databaseHelper: SignalDatabase) : Dat
   fun delete(serviceId: ServiceId, keyId: Int) {
     val database = databaseHelper.signalWritableDatabase
     database.delete(TABLE_NAME, "$ACCOUNT_ID = ? AND $KEY_ID = ?", SqlUtil.buildArgs(serviceId.toAccountId(), keyId))
+  }
+
+  /** Deletes every one-time EC pre-key belonging to the given identity. */
+  fun deleteAll(serviceId: ServiceId) {
+    writableDatabase
+      .delete(TABLE_NAME)
+      .where("$ACCOUNT_ID = ?", serviceId.toAccountId())
+      .run()
   }
 
   fun markAllStaleIfNecessary(serviceId: ServiceId, staleTime: Long) {

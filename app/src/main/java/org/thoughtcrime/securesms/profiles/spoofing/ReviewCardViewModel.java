@@ -1,16 +1,17 @@
 package org.thoughtcrime.securesms.profiles.spoofing;
 
-import android.util.Pair;
+import kotlin.Pair;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 
-import com.annimon.stream.Stream;
+import java.util.stream.Collectors;
 
 import org.thoughtcrime.securesms.groups.GroupId;
 import org.thoughtcrime.securesms.groups.LiveGroup;
@@ -31,22 +32,21 @@ public class ReviewCardViewModel extends ViewModel {
   private final boolean                                isGroupThread;
 
   public ReviewCardViewModel(@NonNull ReviewCardRepository repository, @Nullable GroupId groupId) {
-    final LiveData<Boolean> isSelfGroupAdmin;
+    this(repository,
+         groupId != null,
+         groupId != null ? new LiveGroup(groupId).getRecipientIsAdmin(Recipient.self().getId())
+                         : new DefaultValueLiveData<>(false));
+  }
 
-    if (groupId != null) {
-      LiveGroup liveGroup = new LiveGroup(groupId);
-      isSelfGroupAdmin = liveGroup.getRecipientIsAdmin(Recipient.self().getId());
-    } else {
-      isSelfGroupAdmin = new DefaultValueLiveData<>(false);
-    }
-
-    this.isGroupThread    = groupId != null;
+  @VisibleForTesting
+  ReviewCardViewModel(@NonNull ReviewCardRepository repository, boolean isGroupThread, @NonNull LiveData<Boolean> isSelfGroupAdmin) {
+    this.isGroupThread    = isGroupThread;
     this.repository       = repository;
     this.reviewRecipients = new MutableLiveData<>();
 
     LiveData<Pair<Boolean, List<ReviewRecipient>>> adminStatusAndReviewRecipients = LiveDataUtil.combineLatest(isSelfGroupAdmin, reviewRecipients, Pair::new);
 
-    this.reviewCards      = LiveDataUtil.mapAsync(adminStatusAndReviewRecipients, pair -> transformReviewRecipients(pair.first, pair.second));
+    this.reviewCards      = LiveDataUtil.mapAsync(adminStatusAndReviewRecipients, pair -> transformReviewRecipients(pair.getFirst(), pair.getSecond()));
     this.reviewEvents     = new SingleLiveEvent<>();
 
     repository.loadRecipients(new OnRecipientsLoadedListener());
@@ -86,14 +86,13 @@ public class ReviewCardViewModel extends ViewModel {
 
   @WorkerThread
   private @NonNull List<ReviewCard> transformReviewRecipients(boolean isSelfGroupAdmin, @NonNull List<ReviewRecipient> reviewRecipients) {
-    return Stream.of(reviewRecipients)
-                 .filter(r -> repository.loadGroupsInCommonCount(r) > 0)
-                 .map(r -> new ReviewCard(r,
+    return reviewRecipients.stream()
+                           .filter(r -> !isGroupThread || repository.loadGroupsInCommonCount(r) > 0)
+                           .map(r -> new ReviewCard(r,
                                           repository.loadGroupsInCommonCount(r) - (isGroupThread ? 1 : 0),
                                           getCardType(r),
                                           getPrimaryAction(r, isSelfGroupAdmin),
-                                          getSecondaryAction(r)))
-                 .toList();
+                                          getSecondaryAction(r))).collect(Collectors.toList());
 
   }
 

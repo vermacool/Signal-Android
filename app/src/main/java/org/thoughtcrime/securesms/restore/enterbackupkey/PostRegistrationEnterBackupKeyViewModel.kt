@@ -15,13 +15,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.signal.core.models.AccountEntropyPool
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.backup.v2.RestoreTimestampResult
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.registration.ui.restore.AccountEntropyPoolVerification
 import org.thoughtcrime.securesms.registration.ui.restore.AccountEntropyPoolVerification.AEPValidationError
-import org.whispersystems.signalservice.api.AccountEntropyPool
 
 class PostRegistrationEnterBackupKeyViewModel : ViewModel() {
   companion object {
@@ -32,14 +32,21 @@ class PostRegistrationEnterBackupKeyViewModel : ViewModel() {
     PostRegistrationEnterBackupKeyState()
   )
 
+  /** Raw user-typed text (illegal chars stripped, length-capped). Bound to the TextField so #/= stay visible. */
+  var enteredText by mutableStateOf("")
+    private set
+
+  /** Storage-normalized lowercase form of [enteredText], used for parseOrNull and submit. */
   var backupKey by mutableStateOf("")
     private set
 
   val state: StateFlow<PostRegistrationEnterBackupKeyState> = store
 
   fun updateBackupKey(key: String) {
-    val newKey = AccountEntropyPool.removeIllegalCharacters(key).take(AccountEntropyPool.LENGTH + 16).lowercase()
+    val newEnteredText = AccountEntropyPool.removeIllegalCharacters(key).take(AccountEntropyPool.LENGTH + 16)
+    val newKey = AccountEntropyPool.formatForStorage(newEnteredText).lowercase()
     val changed = newKey != backupKey
+    enteredText = newEnteredText
     backupKey = newKey
     store.update {
       val (isValid, updatedError) = AccountEntropyPoolVerification.verifyAEP(

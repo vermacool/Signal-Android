@@ -5,28 +5,34 @@
 
 package org.thoughtcrime.securesms.window
 
-import android.content.res.Configuration
-import android.content.res.Resources
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.layout.AnimatedPane
+import androidx.compose.material3.adaptive.layout.PaneAdaptedValue
 import androidx.compose.material3.adaptive.layout.PaneExpansionState
 import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldScope
 import androidx.compose.material3.adaptive.layout.defaultDragHandleSemantics
@@ -34,167 +40,50 @@ import androidx.compose.material3.adaptive.layout.rememberPaneExpansionState
 import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.window.core.ExperimentalWindowCoreApi
-import androidx.window.core.layout.WindowHeightSizeClass
-import androidx.window.core.layout.WindowWidthSizeClass
-import org.signal.core.ui.compose.AllDevicePreviews
+import kotlinx.coroutines.launch
+import org.signal.core.ui.WindowBreakpoint
+import org.signal.core.ui.compose.BreakpointPreviews
 import org.signal.core.ui.compose.Previews
+import org.signal.core.ui.getWindowBreakpoint
+import org.signal.core.ui.rememberIsSplitPane
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.main.MainFloatingActionButtonsCallback
 import org.thoughtcrime.securesms.main.MainNavigationBar
 import org.thoughtcrime.securesms.main.MainNavigationRail
 import org.thoughtcrime.securesms.main.MainNavigationState
-import org.thoughtcrime.securesms.util.RemoteConfig
-import java.lang.Integer.max
+import kotlin.math.max
 
-enum class Navigation {
+enum class NavigationType {
   RAIL,
   BAR;
 
   companion object {
     @Composable
-    fun rememberNavigation(): Navigation {
-      val windowSizeClass = WindowSizeClass.rememberWindowSizeClass()
+    fun rememberNavigationType(): NavigationType {
+      val resources = LocalResources.current
+      val config = LocalConfiguration.current
+      val windowBreakpoint = remember(config) { resources.getWindowBreakpoint() }
 
-      return remember(windowSizeClass) { windowSizeClass.navigation }
-    }
-  }
-}
-
-/**
- * Describes the size of screen we are displaying, and what components should be displayed.
- *
- * Screens should utilize this class by convention instead of calling [currentWindowAdaptiveInfo]
- * themselves, as this class includes checks with [RemoteConfig] to ensure we're allowed to display
- * content in different screen sizes.
- *
- * https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes
- */
-enum class WindowSizeClass(
-  val navigation: Navigation
-) {
-  COMPACT_PORTRAIT(Navigation.BAR),
-  COMPACT_LANDSCAPE(Navigation.BAR),
-  MEDIUM_PORTRAIT(Navigation.RAIL),
-  MEDIUM_LANDSCAPE(Navigation.RAIL),
-  EXTENDED_PORTRAIT(Navigation.RAIL),
-  EXTENDED_LANDSCAPE(Navigation.RAIL);
-
-  val listPaneDefaultPreferredWidth: Dp
-    get() = if (isExtended()) 416.dp else 316.dp
-
-  val detailPaneMaxContentWidth: Dp = 624.dp
-  val horizontalPartitionDefaultSpacerSize: Dp = 12.dp
-
-  fun isCompact(): Boolean = this == COMPACT_PORTRAIT || this == COMPACT_LANDSCAPE
-  fun isMedium(): Boolean = this == MEDIUM_PORTRAIT || this == MEDIUM_LANDSCAPE
-  fun isExtended(): Boolean = this == EXTENDED_PORTRAIT || this == EXTENDED_LANDSCAPE
-
-  fun isLandscape(): Boolean = this == COMPACT_LANDSCAPE || this == MEDIUM_LANDSCAPE || this == EXTENDED_LANDSCAPE
-  fun isPortrait(): Boolean = !isLandscape()
-
-  @JvmOverloads
-  fun isSplitPane(
-    forceSplitPaneOnCompactLandscape: Boolean = SignalStore.internal.forceSplitPaneOnCompactLandscape
-  ): Boolean {
-    return if (isLargeScreenSupportEnabled() && forceSplitPaneOnCompactLandscape) {
-      this != COMPACT_PORTRAIT
-    } else {
-      this.navigation != Navigation.BAR
-    }
-  }
-
-  companion object {
-    @OptIn(ExperimentalWindowCoreApi::class)
-    fun Resources.getWindowSizeClass(): WindowSizeClass {
-      val orientation = configuration.orientation
-
-      if (isForcedCompact()) {
-        return getCompactSizeClassForOrientation(orientation)
-      }
-
-      val windowSizeClass = androidx.window.core.layout.WindowSizeClass.compute(
-        displayMetrics.widthPixels,
-        displayMetrics.heightPixels,
-        displayMetrics.density
-      )
-
-      return getSizeClassForOrientationAndSystemSizeClass(orientation, windowSizeClass)
-    }
-
-    fun isLargeScreenSupportEnabled(): Boolean {
-      return RemoteConfig.largeScreenUi && SignalStore.internal.largeScreenUi
-    }
-
-    fun isForcedCompact(): Boolean {
-      return !isLargeScreenSupportEnabled()
-    }
-
-    @Composable
-    fun checkForcedCompact(): Boolean {
-      return !LocalInspectionMode.current && isForcedCompact()
-    }
-
-    @Composable
-    fun rememberWindowSizeClass(forceCompact: Boolean = checkForcedCompact()): WindowSizeClass {
-      val orientation = LocalConfiguration.current.orientation
-
-      if (forceCompact) {
-        return remember(orientation) {
-          getCompactSizeClassForOrientation(orientation)
-        }
-      }
-
-      val wsc = currentWindowAdaptiveInfo().windowSizeClass
-
-      return remember(orientation, wsc) {
-        getSizeClassForOrientationAndSystemSizeClass(orientation, wsc)
-      }
-    }
-
-    private fun getCompactSizeClassForOrientation(orientation: Int): WindowSizeClass {
-      return when (orientation) {
-        Configuration.ORIENTATION_PORTRAIT, Configuration.ORIENTATION_UNDEFINED, Configuration.ORIENTATION_SQUARE -> {
-          COMPACT_PORTRAIT
-        }
-
-        Configuration.ORIENTATION_LANDSCAPE -> COMPACT_LANDSCAPE
-        else -> error("Unexpected orientation: $orientation")
-      }
-    }
-
-    private fun getSizeClassForOrientationAndSystemSizeClass(orientation: Int, windowSizeClass: androidx.window.core.layout.WindowSizeClass): WindowSizeClass {
-      return when (orientation) {
-        Configuration.ORIENTATION_PORTRAIT, Configuration.ORIENTATION_UNDEFINED, Configuration.ORIENTATION_SQUARE -> {
-          when (windowSizeClass.windowWidthSizeClass) {
-            WindowWidthSizeClass.COMPACT -> COMPACT_PORTRAIT
-            WindowWidthSizeClass.MEDIUM -> MEDIUM_PORTRAIT
-            WindowWidthSizeClass.EXPANDED -> EXTENDED_PORTRAIT
-            else -> error("Unsupported.")
-          }
-        }
-
-        Configuration.ORIENTATION_LANDSCAPE -> {
-          when (windowSizeClass.windowHeightSizeClass) {
-            WindowHeightSizeClass.COMPACT -> COMPACT_LANDSCAPE
-            WindowHeightSizeClass.MEDIUM -> MEDIUM_LANDSCAPE
-            WindowHeightSizeClass.EXPANDED -> EXTENDED_LANDSCAPE
-            else -> error("Unsupported.")
-          }
-        }
-
-        else -> error("Unexpected orientation: $orientation")
+      return when (windowBreakpoint) {
+        is WindowBreakpoint.Small -> BAR
+        is WindowBreakpoint.Medium -> if (windowBreakpoint.isWidthExpanded) RAIL else BAR
+        is WindowBreakpoint.Large -> RAIL
       }
     }
   }
@@ -204,6 +93,11 @@ enum class WindowSizeClass(
  * A top-level scaffold that automatically adapts its layout based on the device's window size class. It is a generic container designed to handle the
  * arrangement of navigation rails, top/bottom bars, and list-detail pane management for both compact and large screens.
  *
+ * On phone-class layouts (single horizontal partition) running on devices that predate predictive back (API < 33),
+ * this dispatches to [SinglePaneAppScaffold], which skips [NavigableListDetailPaneScaffold] / [ThreePaneScaffold] and
+ * its lookahead measurement pass. The scaffold's seek-driven predictive back animation never fires on those devices,
+ * so we pay no UX cost for the simpler implementation.
+ *
  * @param topBarContent An optional top bar that spans across all panes.
  *
  * @param primaryContent The main content, which is typically the detail view in a split-pane layout.
@@ -212,10 +106,10 @@ enum class WindowSizeClass(
  * @param navRailContent The side navigation rail, shown on medium and larger screen sizes.
  * @param bottomNavContent The bottom navigation bar, shown on compact screen sizes.
  *
- * @param paneExpansionState Manages the position and expansion of the panes in a list-detail layout.
- * @param paneExpansionDragHandle An optional drag handle used to resize panes in the list-detail layout.
+ * @param paneExpansionState Manages the position and expansion of the panes in a list-detail layout. Ignored by [SinglePaneAppScaffold].
+ * @param paneExpansionDragHandle An optional drag handle used to resize panes in the list-detail layout. Ignored by [SinglePaneAppScaffold].
  *
- * @param animatorFactory Provides animations to control how panes enter and exit the screen during navigation.
+ * @param animatorFactory Provides animations to control how panes enter and exit the screen during navigation. Ignored by [SinglePaneAppScaffold].
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -230,26 +124,62 @@ fun AppScaffold(
   paneExpansionState: PaneExpansionState = rememberPaneExpansionState(),
   paneExpansionDragHandle: (@Composable ThreePaneScaffoldScope.(PaneExpansionState) -> Unit)? = null,
   snackbarHost: @Composable () -> Unit = {},
-  contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+  contentWindowInsets: WindowInsets = WindowInsets.systemBars,
   animatorFactory: AppScaffoldAnimationStateFactory = AppScaffoldAnimationStateFactory.Default
 ) {
-  val isForcedCompact = WindowSizeClass.checkForcedCompact()
-  val windowSizeClass = WindowSizeClass.rememberWindowSizeClass()
-
-  if (isForcedCompact) {
-    ListAndNavigation(
-      topBarContent = topBarContent,
-      listContent = secondaryContent,
-      navRailContent = navRailContent,
-      bottomNavContent = bottomNavContent,
-      windowSizeClass = windowSizeClass,
-      contentWindowInsets = contentWindowInsets,
-      modifier = modifier
-    )
-
-    return
+  val isForceSinglePane = if (LocalInspectionMode.current) {
+    false
+  } else {
+    SignalStore.internal.forceSinglePane
   }
 
+  val useSimpleScaffold = isForceSinglePane || (navigator.scaffoldDirective.maxHorizontalPartitions == 1 && Build.VERSION.SDK_INT < 33)
+  if (useSimpleScaffold && LocalLayoutDirection.current != LayoutDirection.Rtl) {
+    SinglePaneAppScaffold(
+      navigator = navigator,
+      modifier = modifier,
+      topBarContent = topBarContent,
+      primaryContent = primaryContent,
+      secondaryContent = secondaryContent,
+      bottomNavContent = bottomNavContent,
+      snackbarHost = snackbarHost,
+      contentWindowInsets = contentWindowInsets,
+      animatorFactory = animatorFactory
+    )
+  } else {
+    AdaptiveAppScaffold(
+      navigator = navigator,
+      modifier = modifier,
+      topBarContent = topBarContent,
+      primaryContent = primaryContent,
+      secondaryContent = secondaryContent,
+      navRailContent = navRailContent,
+      bottomNavContent = bottomNavContent,
+      paneExpansionState = paneExpansionState,
+      paneExpansionDragHandle = paneExpansionDragHandle,
+      snackbarHost = snackbarHost,
+      contentWindowInsets = contentWindowInsets,
+      animatorFactory = animatorFactory
+    )
+  }
+}
+
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
+@Composable
+private fun AdaptiveAppScaffold(
+  navigator: AppScaffoldNavigator<Any>,
+  modifier: Modifier = Modifier,
+  topBarContent: @Composable () -> Unit = {},
+  primaryContent: @Composable () -> Unit = {},
+  secondaryContent: @Composable () -> Unit,
+  navRailContent: @Composable () -> Unit = {},
+  bottomNavContent: @Composable () -> Unit = {},
+  paneExpansionState: PaneExpansionState = rememberPaneExpansionState(),
+  paneExpansionDragHandle: (@Composable ThreePaneScaffoldScope.(PaneExpansionState) -> Unit)? = null,
+  snackbarHost: @Composable () -> Unit = {},
+  contentWindowInsets: WindowInsets = WindowInsets.systemBars,
+  animatorFactory: AppScaffoldAnimationStateFactory = AppScaffoldAnimationStateFactory.Default
+) {
   val minPaneWidth = navigator.scaffoldDirective.defaultPanePreferredWidth
   val navigationState = navigator.state
 
@@ -272,11 +202,19 @@ fun AppScaffold(
           exitTransition = ExitTransition.None,
           modifier = Modifier
             .zIndex(0f)
-            .then(animationState.parentModifier)
+            .drawWithContent {
+              with(animationState) {
+                applyParentValues()
+              }
+            }
         ) {
           Box(
             modifier = Modifier
-              .then(animationState.toModifier())
+              .graphicsLayer {
+                with(animationState) {
+                  applyChildValues()
+                }
+              }
               .clipToBounds()
               .layout { measurable, constraints ->
                 val width = max(minPaneWidth.roundToPx(), constraints.maxWidth)
@@ -299,8 +237,7 @@ fun AppScaffold(
               listContent = secondaryContent,
               navRailContent = navRailContent,
               bottomNavContent = bottomNavContent,
-              windowSizeClass = windowSizeClass,
-              contentWindowInsets = contentWindowInsets
+              contentWindowInsets = WindowInsets() // parent scaffold already applies the necessary insets
             )
           }
         }
@@ -315,11 +252,19 @@ fun AppScaffold(
           exitTransition = ExitTransition.None,
           modifier = Modifier
             .zIndex(1f)
-            .then(animationState.parentModifier)
+            .drawWithContent {
+              with(animationState) {
+                applyParentValues()
+              }
+            }
         ) {
           Box(
             modifier = Modifier
-              .then(animationState.toModifier())
+              .graphicsLayer {
+                with(animationState) {
+                  applyChildValues()
+                }
+              }
               .clipToBounds()
               .layout { measurable, constraints ->
                 val width = max(minPaneWidth.roundToPx(), constraints.maxWidth)
@@ -348,6 +293,71 @@ fun AppScaffold(
   }
 }
 
+/**
+ * Phone-only scaffold that swaps content between [secondaryContent] and [primaryContent] without using
+ * [NavigableListDetailPaneScaffold]. Avoids the lookahead measurement pass and deep adaptive layout tree
+ * that drives ANR on low-end devices.
+ *
+ */
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
+@Composable
+private fun SinglePaneAppScaffold(
+  navigator: AppScaffoldNavigator<Any>,
+  modifier: Modifier = Modifier,
+  topBarContent: @Composable () -> Unit = {},
+  primaryContent: @Composable () -> Unit = {},
+  secondaryContent: @Composable () -> Unit,
+  bottomNavContent: @Composable () -> Unit = {},
+  snackbarHost: @Composable () -> Unit = {},
+  contentWindowInsets: WindowInsets = WindowInsets.systemBars,
+  animatorFactory: AppScaffoldAnimationStateFactory = AppScaffoldAnimationStateFactory.Default
+) {
+  val showDetail = navigator.scaffoldValue.primary == PaneAdaptedValue.Expanded
+  val coroutineScope = rememberCoroutineScope()
+  val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+  val directionMultiplier = if (isRtl) -1 else 1
+  val skipSlide = AppScaffoldNavigator.NavigationState.ENTER !in animatorFactory.enabledStates
+
+  BackHandler(enabled = navigator.canNavigateBack()) {
+    coroutineScope.launch { navigator.navigateBack() }
+  }
+
+  Scaffold(
+    containerColor = Color.Transparent,
+    contentWindowInsets = contentWindowInsets,
+    topBar = topBarContent,
+    snackbarHost = snackbarHost,
+    modifier = modifier
+  ) { paddingValues ->
+    AnimatedContent(
+      targetState = showDetail,
+      transitionSpec = {
+        val transform = when {
+          skipSlide -> EnterTransition.None togetherWith ExitTransition.None
+          targetState -> slideInHorizontally(animationSpec = AppScaffoldAnimationDefaults.tween()) { fullWidth -> fullWidth * directionMultiplier } togetherWith
+            slideOutHorizontally(animationSpec = AppScaffoldAnimationDefaults.tween()) { fullWidth -> -fullWidth * directionMultiplier }
+          else -> slideInHorizontally(animationSpec = AppScaffoldAnimationDefaults.tween()) { fullWidth -> -fullWidth * directionMultiplier } togetherWith
+            slideOutHorizontally(animationSpec = AppScaffoldAnimationDefaults.tween()) { fullWidth -> fullWidth * directionMultiplier }
+        }
+        transform using SizeTransform(clip = false) { _, _ -> snap() }
+      },
+      modifier = Modifier.padding(paddingValues),
+      label = "SimpleAppScaffold"
+    ) { isDetail ->
+      if (isDetail) {
+        primaryContent()
+      } else {
+        Column(modifier = Modifier.fillMaxSize()) {
+          Box(modifier = Modifier.weight(1f)) {
+            secondaryContent()
+          }
+          bottomNavContent()
+        }
+      }
+    }
+  }
+}
+
 @Composable
 private fun ListAndNavigation(
   topBarContent: @Composable () -> Unit,
@@ -355,10 +365,11 @@ private fun ListAndNavigation(
   navRailContent: @Composable () -> Unit,
   bottomNavContent: @Composable () -> Unit,
   snackbarHost: @Composable () -> Unit = {},
-  windowSizeClass: WindowSizeClass,
   contentWindowInsets: WindowInsets,
   modifier: Modifier = Modifier
 ) {
+  val navigationType = NavigationType.rememberNavigationType()
+
   Scaffold(
     containerColor = Color.Transparent,
     topBar = topBarContent,
@@ -369,9 +380,8 @@ private fun ListAndNavigation(
     Row(
       modifier = Modifier
         .padding(paddingValues)
-        .then(if (windowSizeClass.isLandscape()) Modifier.displayCutoutPadding() else Modifier)
     ) {
-      if (windowSizeClass.navigation == Navigation.RAIL) {
+      if (navigationType == NavigationType.RAIL) {
         navRailContent()
       }
 
@@ -380,7 +390,7 @@ private fun ListAndNavigation(
           listContent()
         }
 
-        if (windowSizeClass.navigation == Navigation.BAR) {
+        if (navigationType == NavigationType.BAR) {
           bottomNavContent()
         }
       }
@@ -389,15 +399,16 @@ private fun ListAndNavigation(
 }
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
-@AllDevicePreviews
+@BreakpointPreviews
 @Composable
 private fun AppScaffoldPreview() {
   Previews.Preview {
-    val windowSizeClass = WindowSizeClass.rememberWindowSizeClass()
+    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
+    val isSplitPane = LocalResources.current.rememberIsSplitPane(false)
 
     AppScaffold(
       navigator = rememberAppScaffoldNavigator(
-        isSplitPane = windowSizeClass.navigation != Navigation.BAR,
+        isSplitPane = isSplitPane,
         defaultPanePreferredWidth = 416.dp,
         horizontalPartitionSpacerSize = 16.dp
       ),

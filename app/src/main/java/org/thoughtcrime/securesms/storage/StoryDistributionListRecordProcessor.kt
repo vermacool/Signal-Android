@@ -1,6 +1,7 @@
 package org.thoughtcrime.securesms.storage
 
 import org.signal.core.util.StringUtil
+import org.signal.core.util.UuidUtil
 import org.signal.core.util.logging.Log
 import org.thoughtcrime.securesms.database.RecipientTable
 import org.thoughtcrime.securesms.database.SignalDatabase
@@ -9,7 +10,6 @@ import org.whispersystems.signalservice.api.storage.SignalStoryDistributionListR
 import org.whispersystems.signalservice.api.storage.StorageId
 import org.whispersystems.signalservice.api.storage.toSignalStoryDistributionListRecord
 import org.whispersystems.signalservice.api.util.OptionalUtil.asOptional
-import org.whispersystems.signalservice.api.util.UuidUtil
 import java.io.IOException
 import java.util.Optional
 
@@ -84,7 +84,12 @@ class StoryDistributionListRecordProcessor : DefaultStorageRecordProcessor<Signa
         throw InvalidGroupTypeException()
       }
 
-      return StorageSyncModels.localToRemoteRecord(recordForSync).let { it.proto.storyDistributionList!!.toSignalStoryDistributionListRecord(it.id) }.asOptional()
+      val storageId = recordForSync.storageId ?: run {
+        Log.w(TAG, "Distribution list was missing a storage id, generating one. It was likely aged off locally while the remote still had it.")
+        keyGenerator.generate().also { SignalDatabase.recipients.updateStorageId(matching, it) }
+      }
+
+      return StorageSyncModels.localToRemoteRecord(recordForSync, storageId).let { it.proto.storyDistributionList!!.toSignalStoryDistributionListRecord(it.id) }.asOptional()
     } else {
       Log.d(TAG, "Could not find a matching record. Returning an empty.")
       return Optional.empty()
@@ -99,6 +104,7 @@ class StoryDistributionListRecordProcessor : DefaultStorageRecordProcessor<Signa
       deletedAtTimestamp = remote.proto.deletedAtTimestamp
       allowsReplies = remote.proto.allowsReplies
       isBlockList = remote.proto.isBlockList
+      recipientServiceIdsBinary = remote.proto.recipientServiceIdsBinary
     }.build().toSignalStoryDistributionListRecord(StorageId.forStoryDistributionList(keyGenerator.generate()))
 
     val matchesRemote = doParamsMatch(remote, merged)

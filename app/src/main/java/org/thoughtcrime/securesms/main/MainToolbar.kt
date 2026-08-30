@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,6 +62,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
@@ -70,25 +72,28 @@ import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.DropdownMenus
 import org.signal.core.ui.compose.IconButtons
 import org.signal.core.ui.compose.Previews
+import org.signal.core.ui.compose.SignalIcons
 import org.signal.core.ui.compose.TextFields
 import org.signal.core.ui.compose.Tooltips
 import org.signal.core.ui.compose.circularReveal
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.avatar.AvatarImage
 import org.thoughtcrime.securesms.calls.log.CallLogFilter
+import org.thoughtcrime.securesms.components.compose.ActionModeTopBar
 import org.thoughtcrime.securesms.components.settings.app.subscription.BadgeImageSmall
 import org.thoughtcrime.securesms.conversationlist.model.ConversationFilter
-import org.thoughtcrime.securesms.dependencies.GooglePlayBillingDependencies.context
+import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.recipients.rememberRecipientField
+import org.signal.core.ui.R as CoreUiR
 
 interface MainToolbarCallback {
   fun onNewGroupClick()
   fun onClearPassphraseClick()
   fun onMarkReadClick()
-  fun onInviteFriendsClick()
   fun onFilterUnreadChatsClick()
   fun onClearUnreadChatsFilterClick()
+  fun onOpenArchiveClick()
   fun onSettingsClick()
   fun onNotificationProfileClick()
   fun onProxyClick()
@@ -97,19 +102,22 @@ interface MainToolbarCallback {
   fun onFilterMissedCallsClick()
   fun onClearCallFilterClick()
   fun onStoryPrivacyClick()
+  fun onStoryArchiveClick()
   fun onCloseSearchClick()
   fun onCloseArchiveClick()
   fun onCloseActionModeClick()
   fun onSearchQueryUpdated(query: String)
+  fun onSearchFilterClick()
+  fun onStarredMessagesClick()
   fun onNotificationProfileTooltipDismissed()
 
   object Empty : MainToolbarCallback {
     override fun onNewGroupClick() = Unit
     override fun onClearPassphraseClick() = Unit
     override fun onMarkReadClick() = Unit
-    override fun onInviteFriendsClick() = Unit
     override fun onFilterUnreadChatsClick() = Unit
     override fun onClearUnreadChatsFilterClick() = Unit
+    override fun onOpenArchiveClick() = Unit
     override fun onSettingsClick() = Unit
     override fun onNotificationProfileClick() = Unit
     override fun onProxyClick() = Unit
@@ -118,10 +126,13 @@ interface MainToolbarCallback {
     override fun onFilterMissedCallsClick() = Unit
     override fun onClearCallFilterClick() = Unit
     override fun onStoryPrivacyClick() = Unit
+    override fun onStoryArchiveClick() = Unit
     override fun onCloseSearchClick() = Unit
     override fun onCloseArchiveClick() = Unit
     override fun onCloseActionModeClick() = Unit
     override fun onSearchQueryUpdated(query: String) = Unit
+    override fun onSearchFilterClick() = Unit
+    override fun onStarredMessagesClick() = Unit
     override fun onNotificationProfileTooltipDismissed() = Unit
   }
 }
@@ -159,6 +170,7 @@ data class MainToolbarState(
   val proxyState: ProxyState = ProxyState.NONE,
   @StringRes val searchHint: Int = R.string.SearchToolbar_search,
   val searchQuery: String = "",
+  val hasActiveSearchFilter: Boolean = false,
   val actionModeCount: Int = 0
 ) {
   enum class ProxyState(@DrawableRes val icon: Int) {
@@ -187,7 +199,11 @@ fun MainToolbar(
             maxWidth.toPx()
           }
 
-          PrimaryToolbar(state, callback) {
+          PrimaryToolbar(
+            state = state,
+            callback = callback,
+            enabled = state.mode != MainToolbarMode.SEARCH
+          ) {
             revealOffset = Offset(it / maxWidth, 0.5f)
           }
 
@@ -226,23 +242,10 @@ private fun ActionModeToolbar(
   state: MainToolbarState,
   callback: MainToolbarCallback
 ) {
-  TopAppBar(
-    colors = TopAppBarDefaults.topAppBarColors(
-      containerColor = state.toolbarColor ?: MaterialTheme.colorScheme.surface
-    ),
-    navigationIcon = {
-      IconButtons.IconButton(onClick = {
-        callback.onCloseActionModeClick()
-      }) {
-        Icon(
-          imageVector = ImageVector.vectorResource(R.drawable.symbol_x_24),
-          contentDescription = stringResource(R.string.CallScreenTopBar__go_back)
-        )
-      }
-    },
-    title = {
-      Text(text = context.resources.getQuantityString(R.plurals.ConversationListFragment_s_selected, state.actionModeCount, state.actionModeCount))
-    }
+  ActionModeTopBar(
+    title = pluralStringResource(R.plurals.ConversationListFragment_s_selected, state.actionModeCount, state.actionModeCount),
+    onCloseClick = callback::onCloseActionModeClick,
+    toolbarColor = state.toolbarColor
   )
 }
 
@@ -263,26 +266,46 @@ private fun SearchToolbar(
           onClick = callback::onCloseSearchClick
         ) {
           Icon(
-            imageVector = ImageVector.vectorResource(R.drawable.symbol_arrow_start_24),
+            imageVector = SignalIcons.ArrowStart.imageVector,
             contentDescription = stringResource(R.string.MainToolbar__close_search_content_description)
           )
         }
       },
-      trailingIcon = if (state.searchQuery.isNotEmpty()) {
-        {
-          IconButtons.IconButton(
-            onClick = {
-              callback.onSearchQueryUpdated("")
+      trailingIcon = {
+        Row {
+          if (SignalStore.labs.betterSearch) {
+            Box(contentAlignment = Alignment.TopEnd) {
+              IconButtons.IconButton(
+                onClick = callback::onSearchFilterClick
+              ) {
+                Icon(
+                  imageVector = ImageVector.vectorResource(R.drawable.symbol_filter_24),
+                  contentDescription = stringResource(R.string.MainToolbar__search_filter_content_description)
+                )
+              }
+              if (state.hasActiveSearchFilter) {
+                Box(
+                  modifier = Modifier
+                    .padding(top = 8.dp, end = 8.dp)
+                    .size(8.dp)
+                    .background(color = MaterialTheme.colorScheme.primary, shape = CircleShape)
+                )
+              }
             }
-          ) {
-            Icon(
-              imageVector = ImageVector.vectorResource(R.drawable.ic_x_20),
-              contentDescription = stringResource(R.string.MainToolbar__clear_search_content_description)
-            )
+          }
+          if (state.searchQuery.isNotEmpty()) {
+            IconButtons.IconButton(
+              onClick = {
+                callback.onSearchQueryUpdated("")
+              }
+            ) {
+              Icon(
+                imageVector = ImageVector.vectorResource(R.drawable.ic_x_20),
+                contentDescription = stringResource(R.string.MainToolbar__clear_search_content_description)
+              )
+            }
           }
         }
-      } else {
-        null
       },
       contentPadding = PaddingValues(0.dp),
       colors = TextFieldDefaults.colors(
@@ -334,7 +357,7 @@ private fun ArchiveToolbar(
         callback.onCloseArchiveClick()
       }) {
         Icon(
-          imageVector = ImageVector.vectorResource(R.drawable.symbol_arrow_start_24),
+          imageVector = SignalIcons.ArrowStart.imageVector,
           contentDescription = stringResource(R.string.CallScreenTopBar__go_back)
         )
       }
@@ -350,6 +373,7 @@ private fun ArchiveToolbar(
 private fun PrimaryToolbar(
   state: MainToolbarState,
   callback: MainToolbarCallback,
+  enabled: Boolean = true,
   onSearchButtonPositioned: (Float) -> Unit
 ) {
   TopAppBar(
@@ -377,6 +401,7 @@ private fun PrimaryToolbar(
           modifier = Modifier
             .fillMaxSize()
             .clickable(
+              enabled = enabled,
               onClick = callback::onSettingsClick,
               interactionSource = interactionSource,
               indication = ripple(radius = 14.dp)
@@ -410,6 +435,17 @@ private fun PrimaryToolbar(
       NotificationProfileAction(state, callback)
       ProxyAction(state, callback)
 
+      if (state.destination == MainNavigationListLocation.STORIES && SignalStore.labs.storyArchive) {
+        IconButtons.IconButton(
+          onClick = callback::onStoryArchiveClick
+        ) {
+          Icon(
+            imageVector = ImageVector.vectorResource(R.drawable.symbol_story_archive_24),
+            contentDescription = stringResource(R.string.StoryArchive__story_archive)
+          )
+        }
+      }
+
       IconButtons.IconButton(
         onClick = callback::onSearchClick,
         modifier = Modifier.onPlaced {
@@ -417,7 +453,7 @@ private fun PrimaryToolbar(
         }
       ) {
         Icon(
-          imageVector = ImageVector.vectorResource(R.drawable.symbol_search_24),
+          imageVector = SignalIcons.Search.imageVector,
           contentDescription = stringResource(R.string.conversation_list_search_description)
         )
       }
@@ -535,6 +571,7 @@ private fun HeadsUpIndicator(state: MainToolbarState, modifier: Modifier = Modif
 @Composable
 private fun StoryDropDownItems(callback: MainToolbarCallback, onOptionSelected: () -> Unit) {
   DropdownMenus.Item(
+    leadingIconResId = CoreUiR.drawable.symbol_lock_24,
     text = {
       Text(
         text = stringResource(R.string.StoriesLandingFragment__story_privacy)
@@ -550,6 +587,7 @@ private fun StoryDropDownItems(callback: MainToolbarCallback, onOptionSelected: 
 @Composable
 private fun CallDropdownItems(callFilter: CallLogFilter, callback: MainToolbarCallback, onOptionSelected: () -> Unit) {
   DropdownMenus.Item(
+    leadingIconResId = R.drawable.symbol_x_circle_24,
     text = {
       Text(
         text = stringResource(R.string.CallLogFragment__clear_call_history)
@@ -563,6 +601,7 @@ private fun CallDropdownItems(callFilter: CallLogFilter, callback: MainToolbarCa
 
   if (callFilter == CallLogFilter.ALL) {
     DropdownMenus.Item(
+      leadingIconResId = R.drawable.symbol_filter_24,
       text = {
         Text(
           text = stringResource(R.string.CallLogFragment__filter_missed_calls)
@@ -575,6 +614,7 @@ private fun CallDropdownItems(callFilter: CallLogFilter, callback: MainToolbarCa
     )
   } else {
     DropdownMenus.Item(
+      leadingIconResId = R.drawable.symbol_filter_24,
       text = {
         Text(
           text = stringResource(R.string.CallLogFragment__clear_filter)
@@ -588,18 +628,7 @@ private fun CallDropdownItems(callFilter: CallLogFilter, callback: MainToolbarCa
   }
 
   DropdownMenus.Item(
-    text = {
-      Text(
-        text = stringResource(R.string.text_secure_normal__menu_settings)
-      )
-    },
-    onClick = {
-      callback.onSettingsClick()
-      onOptionSelected()
-    }
-  )
-
-  DropdownMenus.Item(
+    leadingIconResId = R.drawable.symbol_bell_sleep_24,
     text = {
       Text(
         text = stringResource(R.string.ConversationListFragment__notification_profile)
@@ -610,11 +639,25 @@ private fun CallDropdownItems(callFilter: CallLogFilter, callback: MainToolbarCa
       onOptionSelected()
     }
   )
+
+  DropdownMenus.Item(
+    leadingIconResId = CoreUiR.drawable.symbol_settings_android_24,
+    text = {
+      Text(
+        text = stringResource(R.string.text_secure_normal__menu_settings)
+      )
+    },
+    onClick = {
+      callback.onSettingsClick()
+      onOptionSelected()
+    }
+  )
 }
 
 @Composable
 private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCallback, onOptionSelected: () -> Unit) {
   DropdownMenus.Item(
+    leadingIconResId = R.drawable.symbol_group_24,
     text = {
       Text(
         text = stringResource(R.string.text_secure_normal__menu_new_group)
@@ -628,6 +671,7 @@ private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCall
 
   if (state.hasPassphrase) {
     DropdownMenus.Item(
+      leadingIconResId = CoreUiR.drawable.symbol_lock_24,
       text = {
         Text(
           text = stringResource(R.string.text_secure_normal__menu_clear_passphrase)
@@ -641,6 +685,7 @@ private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCall
   }
 
   DropdownMenus.Item(
+    leadingIconResId = R.drawable.symbol_chat_check,
     text = {
       Text(
         text = stringResource(R.string.text_secure_normal__mark_all_as_read)
@@ -652,20 +697,9 @@ private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCall
     }
   )
 
-  DropdownMenus.Item(
-    text = {
-      Text(
-        text = stringResource(R.string.text_secure_normal__invite_friends)
-      )
-    },
-    onClick = {
-      callback.onInviteFriendsClick()
-      onOptionSelected()
-    }
-  )
-
   if (state.chatFilter == ConversationFilter.OFF) {
     DropdownMenus.Item(
+      leadingIconResId = R.drawable.symbol_filter_24,
       text = {
         Text(
           text = stringResource(R.string.text_secure_normal__filter_unread_chats)
@@ -678,6 +712,7 @@ private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCall
     )
   } else {
     DropdownMenus.Item(
+      leadingIconResId = R.drawable.symbol_filter_24,
       text = {
         Text(
           text = stringResource(R.string.text_secure_normal__clear_unread_filter)
@@ -691,18 +726,7 @@ private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCall
   }
 
   DropdownMenus.Item(
-    text = {
-      Text(
-        text = stringResource(R.string.text_secure_normal__menu_settings)
-      )
-    },
-    onClick = {
-      callback.onSettingsClick()
-      onOptionSelected()
-    }
-  )
-
-  DropdownMenus.Item(
+    leadingIconResId = R.drawable.symbol_bell_sleep_24,
     text = {
       Text(
         text = stringResource(R.string.ConversationListFragment__notification_profile)
@@ -710,6 +734,47 @@ private fun ChatDropdownItems(state: MainToolbarState, callback: MainToolbarCall
     },
     onClick = {
       callback.onNotificationProfileClick()
+      onOptionSelected()
+    }
+  )
+
+  DropdownMenus.Item(
+    leadingIconResId = R.drawable.symbol_archive_24,
+    text = {
+      Text(
+        text = stringResource(R.string.AndroidManifest_archived_conversations)
+      )
+    },
+    onClick = {
+      callback.onOpenArchiveClick()
+      onOptionSelected()
+    }
+  )
+
+  if (SignalStore.labs.starredMessages) {
+    DropdownMenus.Item(
+      leadingIconResId = R.drawable.symbol_star_24,
+      text = {
+        Text(
+          text = stringResource(R.string.text_secure_normal__starred_messages)
+        )
+      },
+      onClick = {
+        callback.onStarredMessagesClick()
+        onOptionSelected()
+      }
+    )
+  }
+
+  DropdownMenus.Item(
+    leadingIconResId = CoreUiR.drawable.symbol_settings_android_24,
+    text = {
+      Text(
+        text = stringResource(R.string.text_secure_normal__menu_settings)
+      )
+    },
+    onClick = {
+      callback.onSettingsClick()
       onOptionSelected()
     }
   )

@@ -1,5 +1,6 @@
 package org.thoughtcrime.securesms
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -23,17 +24,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import org.signal.core.ui.compose.ComposeFragment
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Scaffolds
-import org.thoughtcrime.securesms.compose.ComposeFragment
+import org.signal.core.ui.compose.SignalIcons
 
 /**
  * Fragment when inviting someone to use Signal
@@ -45,7 +45,7 @@ class InviteFragment : ComposeFragment() {
     Scaffolds.Settings(
       title = stringResource(id = R.string.AndroidManifest__invite_friends),
       onNavigationClick = { requireActivity().onNavigateUp() },
-      navigationIcon = ImageVector.vectorResource(id = R.drawable.symbol_arrow_start_24),
+      navigationIcon = SignalIcons.ArrowStart.imageVector,
       navigationContentDescription = stringResource(id = R.string.Material3SearchToolbar__close)
     ) { contentPadding: PaddingValues ->
       InviteScreen(
@@ -60,9 +60,10 @@ class InviteFragment : ComposeFragment() {
       .setAction(Intent.ACTION_SEND)
       .putExtra(Intent.EXTRA_TEXT, inviteText)
       .setType("text/plain")
-    if (sendIntent.resolveActivity(requireContext().packageManager) != null) {
+
+    try {
       startActivity(Intent.createChooser(sendIntent, getString(R.string.InviteActivity_invite_to_signal)))
-    } else {
+    } catch (e: ActivityNotFoundException) {
       Toast.makeText(requireContext(), R.string.InviteActivity_no_app_to_share_to, Toast.LENGTH_LONG).show()
     }
   }
@@ -100,7 +101,7 @@ fun InviteScreen(
         .padding(vertical = 16.dp)
     ) {
       Icon(
-        imageVector = ImageVector.vectorResource(R.drawable.symbol_share_android_24),
+        imageVector = SignalIcons.Share.imageVector,
         contentDescription = stringResource(R.string.InviteActivity_share)
       )
 

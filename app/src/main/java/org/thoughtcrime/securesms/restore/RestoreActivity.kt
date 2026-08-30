@@ -7,6 +7,7 @@ package org.thoughtcrime.securesms.restore
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
@@ -20,7 +21,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.signal.core.util.AppUtil
 import org.signal.core.util.ThreadUtil
 import org.signal.core.util.getParcelableExtraCompat
 import org.signal.core.util.logging.Log
@@ -29,7 +29,13 @@ import org.thoughtcrime.securesms.MainActivity
 import org.thoughtcrime.securesms.PassphraseRequiredActivity
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.RestoreDirections
+import org.thoughtcrime.securesms.keyvalue.SignalStore
+import org.thoughtcrime.securesms.keyvalue.isWantingManualRemoteRestore
+import org.thoughtcrime.securesms.keyvalue.isWantingNewLocalBackupRestore
+import org.thoughtcrime.securesms.registration.ui.restore.RemoteRestoreActivity
+import org.thoughtcrime.securesms.registration.ui.restore.local.RestoreLocalBackupActivity
 import org.thoughtcrime.securesms.util.DynamicNoActionBarTheme
+import org.thoughtcrime.securesms.util.Environment
 import org.thoughtcrime.securesms.util.TextSecurePreferences
 import org.thoughtcrime.securesms.util.navigation.safeNavigate
 
@@ -74,22 +80,37 @@ class RestoreActivity : BaseActivity() {
     when (navTarget) {
       NavTarget.NEW_LANDING -> {
         if (sharedViewModel.hasNoRestoreMethods()) {
-          Log.i(TAG, "No restore methods available, skipping")
-          sharedViewModel.skipRestore()
-
-          val nextIntent = sharedViewModel.getNextIntent()
-
-          if (nextIntent != null) {
-            Log.d(TAG, "Launching ${nextIntent.component}")
-            startActivity(nextIntent)
+          if (SignalStore.registration.restoreDecisionState.isWantingManualRemoteRestore) {
+            Log.i(TAG, "User has no available restore methods but previously wanted a remote restore, navigating immediately.")
+            startActivity(RemoteRestoreActivity.getIntent(this, isOnlyOption = true))
+          } else if (SignalStore.registration.restoreDecisionState.isWantingNewLocalBackupRestore && Environment.Backups.isNewFormatSupportedForLocalBackup()) {
+            startActivity(RestoreLocalBackupActivity.getIntent(this))
           } else {
-            startActivity(MainActivity.clearTop(this))
+            Log.i(TAG, "No restore methods available, skipping")
+            sharedViewModel.skipRestore()
+
+            val nextIntent = sharedViewModel.getNextIntent()
+
+            if (nextIntent != null) {
+              Log.d(TAG, "Launching ${nextIntent.component}")
+              startActivity(nextIntent)
+            } else {
+              startActivity(MainActivity.clearTop(this))
+            }
           }
 
           supportFinishAfterTransition()
         }
       }
-      NavTarget.LOCAL_RESTORE -> navController.safeNavigate(RestoreDirections.goDirectlyToChooseLocalBackup())
+
+      NavTarget.LOCAL_RESTORE -> {
+        if (intent.data != null) {
+          sharedViewModel.setBackupFileUri(intent.data!!)
+          navController.safeNavigate(RestoreDirections.goDirectlyToRestoreLocalBackup())
+        } else {
+          navController.safeNavigate(RestoreDirections.goDirectlyToChooseLocalBackup())
+        }
+      }
       NavTarget.TRANSFER -> navController.safeNavigate(RestoreDirections.goDirectlyToDeviceTransfer())
     }
 
@@ -144,7 +165,11 @@ class RestoreActivity : BaseActivity() {
       .setTitle(R.string.RestoreActivity__no_longer_registered_title)
       .setMessage(R.string.RestoreActivity__no_longer_registered_message)
       .setCancelable(false)
-      .setPositiveButton(android.R.string.ok) { _, _ -> AppUtil.clearData(this) }
+      .setPositiveButton(android.R.string.ok) { _, _ ->
+        sharedViewModel.skipRestore()
+        startActivity(MainActivity.clearTop(this))
+        supportFinishAfterTransition()
+      }
       .show()
   }
 
@@ -167,9 +192,11 @@ class RestoreActivity : BaseActivity() {
     private const val EXTRA_NAV_TARGET = "nav_target"
 
     @JvmStatic
-    fun getLocalRestoreIntent(context: Context): Intent {
+    @JvmOverloads
+    fun getLocalRestoreIntent(context: Context, uri: Uri? = null): Intent {
       return Intent(context, RestoreActivity::class.java).apply {
         putExtra(EXTRA_NAV_TARGET, NavTarget.LOCAL_RESTORE.value)
+        setData(uri)
       }
     }
 

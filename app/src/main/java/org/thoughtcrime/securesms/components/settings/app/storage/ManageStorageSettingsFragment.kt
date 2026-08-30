@@ -32,12 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.integerArrayResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -53,7 +50,9 @@ import androidx.navigation.compose.dialog
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.navArgument
+import org.signal.core.ui.BottomSheetUtil
 import org.signal.core.ui.compose.Animations
+import org.signal.core.ui.compose.ComposeFragment
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Dialogs
 import org.signal.core.ui.compose.Dividers
@@ -61,19 +60,18 @@ import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Rows
 import org.signal.core.ui.compose.Rows.TextAndLabel
 import org.signal.core.ui.compose.Scaffolds
+import org.signal.core.ui.compose.SignalIcons
 import org.signal.core.ui.compose.Texts
 import org.signal.core.ui.compose.theme.SignalTheme
 import org.signal.core.util.bytes
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.billing.upgrade.UpgradeToEnableOptimizedStorageSheet
 import org.thoughtcrime.securesms.billing.upgrade.UpgradeToPaidTierBottomSheet
-import org.thoughtcrime.securesms.compose.ComposeFragment
 import org.thoughtcrime.securesms.database.MediaTable
 import org.thoughtcrime.securesms.keyvalue.KeepMessagesDuration
 import org.thoughtcrime.securesms.keyvalue.SignalStore
 import org.thoughtcrime.securesms.mediaoverview.MediaOverviewActivity
 import org.thoughtcrime.securesms.preferences.widgets.StorageGraphView
-import org.thoughtcrime.securesms.util.BottomSheetUtil
 import org.thoughtcrime.securesms.util.viewModel
 import java.text.NumberFormat
 
@@ -120,6 +118,8 @@ class ManageStorageSettingsFragment : ComposeFragment() {
                 navController.navigate("paid-tier-pending")
               } else if (state.onDeviceStorageOptimizationState == ManageStorageSettingsViewModel.OnDeviceStorageOptimizationState.REQUIRES_PAID_TIER) {
                 UpgradeToEnableOptimizedStorageSheet().show(parentFragmentManager, BottomSheetUtil.STANDARD_BOTTOM_SHEET_FRAGMENT_TAG)
+              } else if (enabled && state.localBackupsEnabled) {
+                navController.navigate("confirm-optimize-with-local-backup")
               } else {
                 viewModel.setOptimizeStorage(enabled)
               }
@@ -240,6 +240,17 @@ class ManageStorageSettingsFragment : ComposeFragment() {
           )
         }
 
+        dialog("confirm-optimize-with-local-backup") {
+          Dialogs.SimpleAlertDialog(
+            title = stringResource(id = R.string.ManageStorageSettingsFragment__media_will_be_removed_from_your_on_device_backup),
+            body = stringResource(id = R.string.ManageStorageSettingsFragment__turning_on_optimize_signal_storage_will_offload),
+            confirm = stringResource(id = R.string.ManageStorageSettingsFragment__turn_on),
+            dismiss = stringResource(id = android.R.string.cancel),
+            onConfirm = { viewModel.setOptimizeStorage(true) },
+            onDismiss = { navController.popBackStack() }
+          )
+        }
+
         dialog(
           route = "paid-tier-pending"
         ) {
@@ -275,7 +286,7 @@ private fun ManageStorageSettingsScreen(
   Scaffolds.Settings(
     title = stringResource(id = R.string.preferences__storage),
     onNavigationClick = onNavigationClick,
-    navigationIcon = ImageVector.vectorResource(id = R.drawable.symbol_arrow_start_24)
+    navigationIcon = SignalIcons.ArrowStart.imageVector
   ) { contentPadding ->
     Column(
       modifier = Modifier
@@ -323,12 +334,14 @@ private fun ManageStorageSettingsScreen(
         onClick = onSetChatLengthLimit
       )
 
-      Rows.ToggleRow(
-        text = stringResource(id = R.string.ManageStorageSettingsFragment_apply_limits_title),
-        label = stringResource(id = R.string.ManageStorageSettingsFragment_apply_limits_description),
-        checked = state.syncTrimDeletes,
-        onCheckChanged = onSyncTrimThreadDeletes
-      )
+      if (state.isPrimary) {
+        Rows.ToggleRow(
+          text = stringResource(id = R.string.ManageStorageSettingsFragment_apply_limits_title),
+          label = stringResource(id = R.string.ManageStorageSettingsFragment_apply_limits_description),
+          checked = state.syncTrimDeletes,
+          onCheckChanged = onSyncTrimThreadDeletes
+        )
+      }
 
       Dividers.Default()
 
@@ -380,7 +393,7 @@ private fun SetKeepMessagesScreen(
   Scaffolds.Settings(
     title = stringResource(id = R.string.preferences__keep_messages),
     onNavigationClick = onNavigationClick,
-    navigationIcon = ImageVector.vectorResource(id = R.drawable.symbol_arrow_start_24)
+    navigationIcon = SignalIcons.ArrowStart.imageVector
   ) { contentPadding ->
     Column(
       modifier = Modifier
@@ -420,7 +433,7 @@ private fun SetChatLengthLimitScreen(
   Scaffolds.Settings(
     title = stringResource(id = R.string.preferences__conversation_length_limit),
     onNavigationClick = onNavigationClick,
-    navigationIcon = ImageVector.vectorResource(id = R.drawable.symbol_arrow_start_24)
+    navigationIcon = SignalIcons.ArrowStart.imageVector
   ) { contentPadding ->
     Column(
       modifier = Modifier
@@ -467,7 +480,7 @@ private fun SetChatLengthLimitScreen(
             )
 
             Icon(
-              painter = painterResource(id = R.drawable.symbol_settings_android_24),
+              painter = SignalIcons.Settings.painter,
               contentDescription = null,
               modifier = Modifier
                 .clickable { onCustomSelected(currentLimit) }

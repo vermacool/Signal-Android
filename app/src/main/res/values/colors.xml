@@ -30,6 +30,7 @@
     <color name="transparent_white_20">#33ffffff</color>
     <color name="transparent_white_25">#40ffffff</color>
     <color name="transparent_white_30">#4Dffffff</color>
+    <color name="transparent_white_36">#5cffffff</color>
     <color name="transparent_white_40">#66ffffff</color>
     <color name="transparent_white_60">#99ffffff</color>
     <color name="transparent_white_70">#b2ffffff</color>
@@ -63,4 +64,9 @@
     <color name="safety_number_card_blue">#ff506ECD</color>
 
     <color name="notification_background_ultramarine">#3B45FD</color>
+
+    <!-- Bottom-sheet dialog navigation bar color. Opaque below API 27 (keeps the legacy colored
+         strip); overridden to transparent in values-v27 so Material's BottomSheetDialog lays the
+         sheet out edge-to-edge and pads it for the navigation bar itself. -->
+    <color name="bottom_sheet_navigation_bar_surface">@color/signal_colorSurface</color>
 </resources>

@@ -5,6 +5,7 @@
 
 package org.thoughtcrime.securesms.jobs
 
+import arrow.core.getOrElse
 import okio.ByteString.Companion.toByteString
 import org.signal.core.util.logging.Log
 import org.signal.donations.InAppPaymentType
@@ -13,6 +14,7 @@ import org.signal.libsignal.zkgroup.receipts.ReceiptCredential
 import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialPresentation
 import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialRequestContext
 import org.signal.libsignal.zkgroup.receipts.ReceiptCredentialResponse
+import org.signal.network.exceptions.NonSuccessfulResponseCodeException
 import org.thoughtcrime.securesms.backup.v2.BackupRepository
 import org.thoughtcrime.securesms.backup.v2.MessageBackupTier
 import org.thoughtcrime.securesms.components.settings.app.subscription.InAppPaymentsRepository
@@ -28,8 +30,6 @@ import org.thoughtcrime.securesms.jobmanager.Job
 import org.thoughtcrime.securesms.jobmanager.JobManager.Chain
 import org.thoughtcrime.securesms.jobmanager.impl.NetworkConstraint
 import org.thoughtcrime.securesms.keyvalue.SignalStore
-import org.whispersystems.signalservice.api.NetworkResult
-import org.whispersystems.signalservice.api.push.exceptions.NonSuccessfulResponseCodeException
 import org.whispersystems.signalservice.api.subscriptions.ActiveSubscription
 import org.whispersystems.signalservice.api.subscriptions.ActiveSubscription.ChargeFailure
 import org.whispersystems.signalservice.api.subscriptions.ActiveSubscription.Subscription
@@ -154,9 +154,9 @@ class InAppPaymentRecurringContextJob private constructor(
       throw Exception("Unregistered users cannot perform this job.")
     }
 
-    if (SignalStore.account.isLinkedDevice) {
+    if (SignalStore.account.isLinkedDevice && SignalDatabase.inAppPayments.getById(inAppPaymentId)?.type == InAppPaymentType.RECURRING_BACKUP) {
       warning("Linked device. Failing.")
-      throw Exception("Linked devices cannot not perform this job")
+      throw Exception("Linked devices cannot perform this job for backups")
     }
 
     val (inAppPayment, requestContext) = getAndValidateInAppPayment()
@@ -164,8 +164,13 @@ class InAppPaymentRecurringContextJob private constructor(
     val subscription = activeSubscription.activeSubscription
 
     if (subscription == null) {
-      warning("Subscription is null. Retrying later.")
-      throw InAppPaymentRetryException()
+      if (inAppPayment.type == InAppPaymentType.RECURRING_BACKUP) {
+        warning("Backup subscription is null.")
+        throw Exception()
+      } else {
+        warning("${inAppPayment.type} Subscription is null. Retrying later.")
+        throw InAppPaymentRetryException()
+      }
     }
 
     handlePossibleFailedPayment(inAppPayment, activeSubscription, subscription)
@@ -234,12 +239,9 @@ class InAppPaymentRecurringContextJob private constructor(
           return false
         }
 
-        val tier = when (val result = BackupRepository.getBackupTier()) {
-          is NetworkResult.Success -> result.result
-          else -> {
-            warning("Failed to get backup tier via zk check.")
-            MessageBackupTier.FREE
-          }
+        val tier = BackupRepository.getBackupTier().getOrElse {
+          warning("Failed to get backup tier via zk check.")
+          MessageBackupTier.FREE
         }
 
         if (tier != MessageBackupTier.PAID) {
@@ -542,7 +544,20 @@ class InAppPaymentRecurringContextJob private constructor(
       }
 
       409 -> {
-        warning("Already redeemed this token during new subscription. Failing.", applicationError)
+        warning("Already redeemed this token during new subscription.", applicationError)
+
+        if (inAppPayment.type == InAppPaymentType.RECURRING_DONATION) {
+          info("Token already redeemed for recurring donation. Treating as successful redemption.")
+          SignalDatabase.inAppPayments.update(
+            inAppPayment = inAppPayment.copy(
+              state = InAppPaymentTable.State.END,
+              data = inAppPayment.data.newBuilder().redemption(
+                redemption = InAppPaymentData.RedemptionState(stage = InAppPaymentData.RedemptionState.Stage.REDEEMED)
+              ).build()
+            )
+          )
+          throw Exception(applicationError)
+        }
 
         // During keep-alive processing, we don't alert the user about redemption failures.
         if (inAppPayment.type == InAppPaymentType.RECURRING_BACKUP && inAppPayment.data.redemption?.keepAlive != true) {

@@ -34,7 +34,7 @@ class MainToolbarViewModel : ViewModel() {
 
   fun refresh() {
     viewModelScope.launch {
-      val self = withContext(SignalDispatchers.IO) {
+      val self = withContext(SignalDispatchers.Default) {
         Recipient.self().resolve()
       }
 
@@ -210,6 +210,12 @@ class MainToolbarViewModel : ViewModel() {
   fun setSearchHint(@StringRes hint: Int) {
     internalStateFlow.update {
       it.copy(searchHint = hint)
+    }
+  }
+
+  fun setHasActiveSearchFilter(hasActiveSearchFilter: Boolean) {
+    internalStateFlow.update {
+      it.copy(hasActiveSearchFilter = hasActiveSearchFilter)
     }
   }
 

@@ -35,7 +35,7 @@ import org.thoughtcrime.securesms.recipients.RecipientId;
 import org.signal.core.util.Base64;
 import org.thoughtcrime.securesms.util.livedata.LiveDataUtil;
 import org.whispersystems.signalservice.api.payments.Money;
-import org.whispersystems.signalservice.api.util.UuidUtil;
+import org.signal.core.util.UuidUtil;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -481,6 +481,12 @@ public final class PaymentTable extends DatabaseTable implements RecipientIdData
     int count = getWritableDatabase().update(TABLE_NAME, values, RECIPIENT_ID + " = ?", SqlUtil.buildArgs(fromId));
 
     Log.d(TAG, "Remapped " + fromId + " to " + toId + ". count: " + count);
+  }
+
+  @Override
+  public void onDeletedRecipient(@NonNull RecipientId recipientId) {
+    int count = getWritableDatabase().delete(TABLE_NAME, RECIPIENT_ID + " = ?", new String[] { recipientId.serialize() });
+    Log.d(TAG, "Deleted recipient: " + count);
   }
 
   public boolean markPaymentSubmitted(@NonNull UUID uuid,

@@ -16,11 +16,13 @@ import org.signal.core.util.PendingIntentFlags;
 import org.thoughtcrime.securesms.MainActivity;
 import org.thoughtcrime.securesms.R;
 import org.thoughtcrime.securesms.components.webrtc.v2.CallIntent;
+import org.thoughtcrime.securesms.keyvalue.SignalStore;
 import org.thoughtcrime.securesms.notifications.NotificationChannels;
 import org.thoughtcrime.securesms.recipients.Recipient;
 import org.thoughtcrime.securesms.service.webrtc.ActiveCallManager;
+import org.thoughtcrime.securesms.service.webrtc.AndroidTelecomUtil;
 import org.thoughtcrime.securesms.util.ConversationUtil;
-import org.thoughtcrime.securesms.util.DeviceProperties;
+import org.signal.core.util.DeviceProperties;
 
 /**
  * Manages the state of the WebRtc items in the Android notification bar.
@@ -93,7 +95,7 @@ public class CallNotificationBuilder {
         .setSmallIcon(R.drawable.ic_call_secure_white_24dp)
         .setContentIntent(pendingIntent)
         .setOngoing(true)
-        .setContentTitle(recipient.getDisplayName(context));
+        .setContentTitle(SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact() ? recipient.getDisplayName(context) : context.getString(R.string.Recipient_signal_call));
 
     if (type == TYPE_INCOMING_CONNECTING) {
       builder.setContentText(context.getString(R.string.CallNotificationBuilder_connecting));
@@ -106,8 +108,15 @@ public class CallNotificationBuilder {
       builder.setCategory(NotificationCompat.CATEGORY_CALL);
       builder.setFullScreenIntent(pendingIntent, true);
 
-      Person person = skipPersonIcon ? ConversationUtil.buildPersonWithoutIcon(context, recipient)
-                                     : ConversationUtil.buildPerson(context.getApplicationContext(), recipient);
+      Person person;
+
+      if (SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact()) {
+        person = skipPersonIcon ? ConversationUtil.buildPersonWithoutIcon(context, recipient)
+                                : ConversationUtil.buildPerson(context.getApplicationContext(), recipient);
+      } else {
+        person = new Person.Builder().setName(context.getString(R.string.Recipient_signal_call))
+                                     .build();
+      }
 
       builder.addPerson(person);
 
@@ -130,8 +139,15 @@ public class CallNotificationBuilder {
       builder.setPriority(NotificationCompat.PRIORITY_DEFAULT);
       builder.setCategory(NotificationCompat.CATEGORY_CALL);
 
-      Person person = skipPersonIcon ? ConversationUtil.buildPersonWithoutIcon(context, recipient)
-                                     : ConversationUtil.buildPerson(context.getApplicationContext(), recipient);
+      Person person;
+
+      if (SignalStore.settings().getMessageNotificationsPrivacy().isDisplayContact()) {
+        person = skipPersonIcon ? ConversationUtil.buildPersonWithoutIcon(context, recipient)
+                                : ConversationUtil.buildPerson(context.getApplicationContext(), recipient);
+      } else {
+        person = new Person.Builder().setName(context.getString(R.string.Recipient_signal_call))
+                                     .build();
+      }
 
       builder.addPerson(person);
 
@@ -146,8 +162,9 @@ public class CallNotificationBuilder {
     }
   }
 
+  /** Telecom requires one notification id for the lifetime of a call, so the dedicated ringing id is only used when we manage the call ourselves. */
   public static int getNotificationId(int type) {
-    if (deviceVersionSupportsIncomingCallStyle() && type == TYPE_INCOMING_RINGING) {
+    if (deviceVersionSupportsIncomingCallStyle() && type == TYPE_INCOMING_RINGING && !AndroidTelecomUtil.hasActiveController()) {
       return WEBRTC_NOTIFICATION_RINGING;
     } else {
       return WEBRTC_NOTIFICATION;
@@ -207,7 +224,7 @@ public class CallNotificationBuilder {
   }
 
   private static @NonNull String getNotificationChannel(int type) {
-    if (type == TYPE_INCOMING_RINGING) {
+    if (type == TYPE_INCOMING_RINGING || AndroidTelecomUtil.hasActiveController()) {
       return NotificationChannels.getInstance().CALLS;
     } else {
       return NotificationChannels.getInstance().CALL_STATUS;

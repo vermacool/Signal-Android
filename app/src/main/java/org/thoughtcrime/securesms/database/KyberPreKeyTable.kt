@@ -1,6 +1,7 @@
 package org.thoughtcrime.securesms.database
 
 import android.content.Context
+import org.signal.core.models.ServiceId
 import org.signal.core.util.delete
 import org.signal.core.util.deleteAll
 import org.signal.core.util.exists
@@ -17,7 +18,6 @@ import org.signal.core.util.update
 import org.signal.core.util.withinTransaction
 import org.signal.libsignal.protocol.ecc.ECPublicKey
 import org.signal.libsignal.protocol.state.KyberPreKeyRecord
-import org.whispersystems.signalservice.api.push.ServiceId
 
 /**
  * A table for storing data related to [org.thoughtcrime.securesms.crypto.storage.SignalKyberPreKeyStore].
@@ -152,6 +152,14 @@ class KyberPreKeyTable(context: Context, databaseHelper: SignalDatabase) : Datab
     writableDatabase
       .delete("$TABLE_NAME INDEXED BY $INDEX_ACCOUNT_KEY")
       .where("$ACCOUNT_ID = ? AND $KEY_ID = ?", serviceId.toAccountId(), keyId)
+      .run()
+  }
+
+  /** Deletes every kyber pre-key belonging to the given identity. Cascades to [LastResortKeyTupleTable]. */
+  fun deleteAll(serviceId: ServiceId) {
+    writableDatabase
+      .delete(TABLE_NAME)
+      .where("$ACCOUNT_ID = ?", serviceId.toAccountId())
       .run()
   }
 

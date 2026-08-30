@@ -149,7 +149,18 @@ class InAppPaymentKeepAliveJob private constructor(
 
     val subscription: ActiveSubscription.Subscription? = activeSubscription.activeSubscription
     if (subscription == null) {
-      info(type, "User does not have a subscription. Exiting.")
+      info(type, "User does not have a subscription.")
+
+      if (type == InAppPaymentSubscriberRecord.Type.DONATION) {
+        InAppPaymentsRepository.updateInAppPaymentWithLapsedSubscription(type)
+      }
+
+      return
+    }
+
+    if (type == InAppPaymentSubscriberRecord.Type.DONATION && activeSubscription.isCanceled) {
+      info(type, "Subscription is canceled. Writing cancellation to DB.")
+      InAppPaymentsRepository.updateInAppPaymentWithCancelation(activeSubscription, type)
       return
     }
 

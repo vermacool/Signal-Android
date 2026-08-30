@@ -8,6 +8,7 @@ import org.signal.core.util.Base64
 import org.signal.core.util.CursorUtil
 import org.signal.core.util.SqlUtil
 import org.signal.core.util.SqlUtil.buildArgs
+import org.signal.core.util.UuidUtil
 import org.signal.core.util.delete
 import org.signal.core.util.logging.Log
 import org.signal.core.util.readToList
@@ -28,8 +29,8 @@ import org.thoughtcrime.securesms.storage.StorageRecordUpdate
 import org.thoughtcrime.securesms.storage.StorageSyncHelper
 import org.whispersystems.signalservice.api.push.DistributionId
 import org.whispersystems.signalservice.api.storage.SignalStoryDistributionListRecord
+import org.whispersystems.signalservice.api.storage.StorageId
 import org.whispersystems.signalservice.api.storage.recipientServiceAddresses
-import org.whispersystems.signalservice.api.util.UuidUtil
 import java.util.UUID
 
 /**
@@ -555,6 +556,15 @@ class DistributionListTables constructor(context: Context?, databaseHelper: Sign
     Log.d(TAG, "Remapped $fromId to $toId.")
   }
 
+  override fun onDeletedRecipient(recipientId: RecipientId) {
+    val deleted = writableDatabase
+      .delete(MembershipTable.TABLE_NAME)
+      .where("${MembershipTable.RECIPIENT_ID} = ?", recipientId)
+      .run()
+
+    Log.d(TAG, "Deleted recipient: $deleted")
+  }
+
   fun deleteList(distributionListId: DistributionListId, deletionTimestamp: Long = System.currentTimeMillis()) {
     writableDatabase.update(
       ListTable.TABLE_NAME,
@@ -572,6 +582,54 @@ class DistributionListTables constructor(context: Context?, databaseHelper: Sign
       "${MembershipTable.LIST_ID} = ?",
       SqlUtil.buildArgs(distributionListId)
     )
+  }
+
+  /**
+   * Removes storageIds from distribution lists in [RecipientTable] that were deleted before [deletedBefore].
+   *
+   * Never touches "My Story".
+   */
+  fun removeStorageIdsFromOldDeletedLists(deletedBefore: Long): Int {
+    return writableDatabase
+      .update(RecipientTable.TABLE_NAME)
+      .values(RecipientTable.STORAGE_SERVICE_ID to null)
+      .where(
+        """
+        ${RecipientTable.STORAGE_SERVICE_ID} NOT NULL AND ${RecipientTable.ID} IN (
+          SELECT ${ListTable.RECIPIENT_ID}
+          FROM ${ListTable.TABLE_NAME}
+          WHERE ${ListTable.TABLE_NAME}.${ListTable.ID} != ${DistributionListId.MY_STORY_ID} AND ${ListTable.DELETION_TIMESTAMP} > 0 AND ${ListTable.DELETION_TIMESTAMP} < ?
+        )
+        """,
+        deletedBefore
+      )
+      .run()
+  }
+
+  /**
+   * Removes storageIds of deleted distribution lists whose storageIds are in the given collection.
+   *
+   * Never touches "My Story".
+   */
+  fun removeStorageIdsFromLocalOnlyDeletedLists(storageIds: Collection<StorageId>): Int {
+    val values = contentValuesOf(RecipientTable.STORAGE_SERVICE_ID to null)
+    var updated = 0
+
+    SqlUtil.buildCollectionQuery(
+      RecipientTable.STORAGE_SERVICE_ID,
+      storageIds.map { Base64.encodeWithPadding(it.raw) },
+      """
+      ${RecipientTable.ID} IN (
+        SELECT ${ListTable.RECIPIENT_ID}
+        FROM ${ListTable.TABLE_NAME}
+        WHERE ${ListTable.TABLE_NAME}.${ListTable.ID} != ${DistributionListId.MY_STORY_ID} AND ${ListTable.DELETION_TIMESTAMP} > 0
+      ) AND
+      """
+    ).forEach {
+      updated += writableDatabase.update(RecipientTable.TABLE_NAME, values, it.where, it.whereArgs)
+    }
+
+    return updated
   }
 
   fun getRecipientIdForSyncRecord(record: SignalStoryDistributionListRecord): RecipientId? {
@@ -620,7 +678,7 @@ class DistributionListTables constructor(context: Context?, databaseHelper: Sign
     }
 
     val privacyMode: DistributionListPrivacyMode = when {
-      insert.proto.isBlockList && insert.proto.recipientServiceIds.isEmpty() -> DistributionListPrivacyMode.ALL
+      insert.proto.isBlockList && insert.proto.recipientServiceIds.isEmpty() && insert.proto.recipientServiceIdsBinary.isEmpty() -> DistributionListPrivacyMode.ALL
       insert.proto.isBlockList -> DistributionListPrivacyMode.ALL_EXCEPT
       else -> DistributionListPrivacyMode.ONLY_WITH
     }
@@ -666,7 +724,7 @@ class DistributionListTables constructor(context: Context?, databaseHelper: Sign
     }
 
     val privacyMode: DistributionListPrivacyMode = when {
-      update.new.proto.isBlockList && update.new.proto.recipientServiceIds.isEmpty() -> DistributionListPrivacyMode.ALL
+      update.new.proto.isBlockList && update.new.proto.recipientServiceIds.isEmpty() && update.new.proto.recipientServiceIdsBinary.isEmpty() -> DistributionListPrivacyMode.ALL
       update.new.proto.isBlockList -> DistributionListPrivacyMode.ALL_EXCEPT
       else -> DistributionListPrivacyMode.ONLY_WITH
     }

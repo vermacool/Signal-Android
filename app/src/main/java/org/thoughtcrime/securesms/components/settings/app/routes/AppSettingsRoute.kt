@@ -63,15 +63,18 @@ sealed interface AppSettingsRoute : Parcelable {
 
   @Parcelize
   sealed interface BackupsRoute : AppSettingsRoute {
-    data object Backups : BackupsRoute
-    data object Local : BackupsRoute
-    data class Remote(val backupLaterSelected: Boolean = false) : BackupsRoute
+    data class Backups(
+      val launchCheckoutFlow: Boolean = false
+    ) : BackupsRoute
+    data class Local(val triggerUpdateFlow: Boolean = false) : BackupsRoute
+    data class Remote(val forQuickRestore: Boolean = false) : BackupsRoute
     data object DisplayKey : BackupsRoute
   }
 
   @Parcelize
   sealed interface NotificationsRoute : AppSettingsRoute {
     data object Notifications : NotificationsRoute
+    data object MutedNotifications : NotificationsRoute
     data object NotificationProfiles : NotificationsRoute
     data class EditProfile(val profileId: Long = -1L) : NotificationsRoute
     data class ProfileDetails(val profileId: Long) : NotificationsRoute
@@ -112,6 +115,11 @@ sealed interface AppSettingsRoute : Parcelable {
     data class Receipt(val id: Long) : DonationsRoute
     data object LearnMore : DonationsRoute
     data object Featured : DonationsRoute
+  }
+
+  @Parcelize
+  sealed interface LabsRoute : AppSettingsRoute {
+    data object Labs : LabsRoute
   }
 
   @Parcelize

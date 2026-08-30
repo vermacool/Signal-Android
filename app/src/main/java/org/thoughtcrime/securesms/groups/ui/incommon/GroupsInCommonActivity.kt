@@ -5,7 +5,6 @@
 
 package org.thoughtcrime.securesms.groups.ui.incommon
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -29,27 +28,24 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.signal.core.ui.compose.DayNightPreviews
 import org.signal.core.ui.compose.Previews
 import org.signal.core.ui.compose.Scaffolds
+import org.signal.core.ui.compose.SignalIcons
 import org.signal.core.ui.compose.theme.SignalTheme
 import org.signal.core.util.getParcelableExtraCompat
 import org.thoughtcrime.securesms.PassphraseRequiredActivity
 import org.thoughtcrime.securesms.R
 import org.thoughtcrime.securesms.avatar.AvatarImage
-import org.thoughtcrime.securesms.compose.StatusBarColorNestedScrollConnection
 import org.thoughtcrime.securesms.recipients.Recipient
 import org.thoughtcrime.securesms.recipients.RecipientId
 import org.thoughtcrime.securesms.util.CommunicationActions
@@ -86,7 +82,6 @@ class GroupsInCommonActivity : PassphraseRequiredActivity() {
     setContent {
       SignalTheme {
         GroupsInCommonScreen(
-          activity = this,
           viewModel = viewModel,
           onNavigateBack = ::supportFinishAfterTransition,
           onNavigateToConversation = ::navigateToConversation
@@ -108,19 +103,16 @@ class GroupsInCommonActivity : PassphraseRequiredActivity() {
 
 @Composable
 private fun GroupsInCommonScreen(
-  activity: Activity,
   viewModel: GroupsInCommonViewModel,
   onNavigateBack: () -> Unit = {},
   onNavigateToConversation: (recipient: Recipient) -> Unit = {}
 ) {
   val groups by viewModel.groups.collectAsStateWithLifecycle()
-  val nestedScrollConnection = remember { StatusBarColorNestedScrollConnection(activity) }
 
   GroupsInCommonContent(
     groups = groups,
     onBackPress = onNavigateBack,
-    onRowClick = onNavigateToConversation,
-    modifier = Modifier.nestedScroll(nestedScrollConnection)
+    onRowClick = onNavigateToConversation
   )
 }
 
@@ -159,7 +151,7 @@ private fun TopAppBar(
   Scaffolds.DefaultTopAppBar(
     title = pluralStringResource(R.plurals.GroupsInCommon__n_groups_in_common_title, groupCount, NumberFormat.getInstance().format(groupCount)),
     titleContent = { _, title -> Text(text = title, style = MaterialTheme.typography.titleLarge) },
-    navigationIcon = ImageVector.vectorResource(R.drawable.symbol_arrow_start_24),
+    navigationIcon = SignalIcons.ArrowStart.imageVector,
     navigationContentDescription = stringResource(R.string.DefaultTopAppBar__navigate_up_content_description),
     onNavigationClick = onBackPress,
     scrollBehavior = scrollBehavior
